@@ -15,6 +15,38 @@
 
 #include <linux/fcntl.h>
 #include <linux/mm.h>
+#include <linux/wait.h>
+#include <linux/seqlock.h>
+#include <linux/refcount.h>
+#include <linux/rwsem.h>
+#include <linux/atomic.h>
+
+struct userfaultfd_ctx {
+	/* waitqueue head for the pending (i.e. not read) userfaults */
+	wait_queue_head_t fault_pending_wqh;
+	/* waitqueue head for the userfaults */
+	wait_queue_head_t fault_wqh;
+	/* waitqueue head for the pseudo fd to wakeup poll/read */
+	wait_queue_head_t fd_wqh;
+	/* waitqueue head for events */
+	wait_queue_head_t event_wqh;
+	/* a refile sequence protected by fault_pending_wqh lock */
+	struct seqcount refile_seq;
+	/* pseudo fd refcounting */
+	refcount_t refcount;
+	/* userfaultfd syscall flags */
+	unsigned int flags;
+	/* features requested from the userspace */
+	unsigned int features;
+	/* released */
+	bool released;
+	/* memory mappings are changing because of non-cooperative event */
+	atomic_t mmap_changing;
+	/* protects mmap_changing against concurrent uffd operations */
+	struct rw_semaphore map_changing_lock;
+	/* mm with one ore more vmas attached to this userfaultfd_ctx */
+	struct mm_struct *mm;
+};
 
 /* The set of all possible UFFD-related VM flags. */
 #define __VM_UFFD_FLAGS (VM_UFFD_MISSING | VM_UFFD_WP | VM_UFFD_MINOR)
@@ -61,19 +93,18 @@ extern int mfill_atomic_install_pte(struct mm_struct *dst_mm, pmd_t *dst_pmd,
 				    bool newly_allocated,
 				    struct mem_cgroup *memcg);
 
-extern ssize_t mcopy_atomic(struct mm_struct *dst_mm, unsigned long dst_start,
+extern ssize_t mcopy_atomic(struct userfaultfd_ctx *ctx, unsigned long dst_start,
 			    unsigned long src_start, unsigned long len,
-			    atomic_t *mmap_changing, __u64 mode);
-extern ssize_t mfill_zeropage(struct mm_struct *dst_mm,
+			    __u64 mode);
+extern ssize_t mfill_zeropage(struct userfaultfd_ctx *ctx,
 			      unsigned long dst_start,
 			      unsigned long len,
-			      atomic_t *mmap_changing, __u64 mode);
-extern ssize_t mcopy_continue(struct mm_struct *dst_mm, unsigned long dst_start,
-			      unsigned long len, atomic_t *mmap_changing);
-extern ssize_t move_pages(struct mm_struct *mm, struct userfaultfd_ctx *ctx,
+			      __u64 mode);
+extern ssize_t mcopy_continue(struct userfaultfd_ctx *ctx, unsigned long dst_start,
+			      unsigned long len);
+extern ssize_t move_pages(struct userfaultfd_ctx *ctx,
 			  unsigned long dst_start, unsigned long src_start,
-			  unsigned long len, __u64 mode,
-			  atomic_t *mmap_changing);
+			  unsigned long len, __u64 mode);
 
 /* mm helpers */
 static inline bool is_mergeable_vm_userfaultfd_ctx(struct vm_area_struct *vma,
