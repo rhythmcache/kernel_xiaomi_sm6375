@@ -52,6 +52,7 @@ struct hashtab *hashtab_create(u32 (*hash_value)(struct hashtab *h, const void *
  * -EINVAL for general errors or
   0 otherwise.
  */
+int hashtab_insert_gfp(struct hashtab *h, void *k, void *d, gfp_t gfp);
 int hashtab_insert(struct hashtab *h, void *k, void *d);
 
 /*
