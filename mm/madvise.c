@@ -1040,6 +1040,58 @@ process_madvise_behavior_valid(int behavior)
 	}
 }
 
+#ifdef CONFIG_PER_VMA_LOCK
+static bool try_madvise_dontneed_free_vma_lock(struct mm_struct *mm,
+					       unsigned long start,
+					       unsigned long end,
+					       int behavior, int *error)
+{
+	struct vm_area_struct *vma;
+	struct blk_plug plug;
+
+	if (mm != current->mm)
+		return false;
+
+	vma = lock_vma_under_rcu(mm, start);
+	if (!vma)
+		return false;
+
+	/* Must span only a single VMA. */
+	if (end > vma->vm_end) {
+		vma_end_read(vma);
+		return false;
+	}
+
+	/*
+	 * Fallback to mmap_sem for userfaultfd-armed VMAs (userfaultfd_remove()
+	 * drops mm->mmap_sem) and unsupported VMA flags (VM_LOCKED, VM_HUGETLB,
+	 * VM_PFNMAP).
+	 */
+	if (userfaultfd_armed(vma) || !can_madv_lru_vma(vma)) {
+		vma_end_read(vma);
+		return false;
+	}
+
+	blk_start_plug(&plug);
+	if (behavior == MADV_DONTNEED)
+		*error = madvise_dontneed_single_vma(vma, start, end);
+	else
+		*error = madvise_free_single_vma(vma, start, end);
+	blk_finish_plug(&plug);
+
+	vma_end_read(vma);
+	return true;
+}
+#else
+static inline bool try_madvise_dontneed_free_vma_lock(struct mm_struct *mm,
+						      unsigned long start,
+						      unsigned long end,
+						      int behavior, int *error)
+{
+	return false;
+}
+#endif
+
 /*
  * The madvise(2) system call.
  *
@@ -1141,6 +1193,10 @@ int do_madvise(struct mm_struct *mm, unsigned long start, size_t len_in, int beh
 	if (behavior == MADV_HWPOISON || behavior == MADV_SOFT_OFFLINE)
 		return madvise_inject_error(behavior, start, start + len_in);
 #endif
+
+	if ((behavior == MADV_DONTNEED || behavior == MADV_FREE) &&
+	    try_madvise_dontneed_free_vma_lock(mm, start, end, behavior, &error))
+		return error;
 
 	write = madvise_need_mmap_write(behavior);
 	if (write) {
