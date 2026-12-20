@@ -274,6 +274,16 @@ static int binder_page_insert(struct binder_alloc *alloc,
 	struct vm_area_struct *vma;
 	int ret = -ESRCH;
 
+	/* attempt per-vma lock first */
+	vma = lock_vma_under_rcu(mm, addr);
+	if (vma) {
+		if (binder_alloc_is_mapped(alloc))
+			ret = vm_insert_page(vma, addr, page);
+		vma_end_read(vma);
+		return ret;
+	}
+
+	/* fall back to mmap_sem */
 	down_read(&mm->mmap_sem);
 	vma = vma_lookup(mm, addr);
 	if (vma && binder_alloc_is_mapped(alloc))
@@ -1067,6 +1077,7 @@ enum lru_status binder_alloc_free_page(struct list_head *item,
 	size_t index;
 	struct vm_area_struct *vma;
 	struct page *page_to_free;
+	int mm_locked = 0;
 
 	alloc = page->alloc;
 	index = page - alloc->pages;
@@ -1075,9 +1086,16 @@ enum lru_status binder_alloc_free_page(struct list_head *item,
 	mm = alloc->vma_vm_mm;
 	if (!mmget_not_zero(mm))
 		goto err_mmget;
-	if (!down_read_trylock(&mm->mmap_sem))
-		goto err_down_read_mmap_sem_failed;
-	vma = vma_lookup(mm, page_addr);
+
+	/* attempt per-vma lock first */
+	vma = lock_vma_under_rcu(mm, page_addr);
+	if (!vma) {
+		/* fall back to mmap_sem */
+		if (!down_read_trylock(&mm->mmap_sem))
+			goto err_down_read_mmap_sem_failed;
+		mm_locked = 1;
+		vma = vma_lookup(mm, page_addr);
+	}
 
 	if (!mutex_trylock(&alloc->mutex))
 		goto err_get_alloc_mutex_failed;
@@ -1103,7 +1121,10 @@ enum lru_status binder_alloc_free_page(struct list_head *item,
 		trace_binder_unmap_user_end(alloc, index);
 	}
 	mutex_unlock(&alloc->mutex);
-	up_read(&mm->mmap_sem);
+	if (mm_locked)
+		up_read(&mm->mmap_sem);
+	else
+		vma_end_read(vma);
 	mmput_async(mm);
 
 	if (page_to_free)
@@ -1115,7 +1136,10 @@ enum lru_status binder_alloc_free_page(struct list_head *item,
 err_invalid_vma:
 	mutex_unlock(&alloc->mutex);
 err_get_alloc_mutex_failed:
-	up_read(&mm->mmap_sem);
+	if (mm_locked)
+		up_read(&mm->mmap_sem);
+	else
+		vma_end_read(vma);
 err_down_read_mmap_sem_failed:
 	mmput_async(mm);
 err_mmget:
