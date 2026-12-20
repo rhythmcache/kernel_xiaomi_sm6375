@@ -44,14 +44,17 @@ static pgoff_t start_idx_of_cluster(struct compress_ctx *cc)
 
 bool f2fs_is_compressed_page(struct page *page)
 {
+	unsigned long data;
+
 	if (!PagePrivate(page))
 		return false;
-	if (!page_private(page))
+	data = get_page_private_data(page);
+	if (!data)
 		return false;
 	if (IS_ATOMIC_WRITTEN_PAGE(page) || IS_DUMMY_WRITTEN_PAGE(page))
 		return false;
 	f2fs_bug_on(F2FS_M_SB(page->mapping),
-		*((u32 *)page_private(page)) != F2FS_COMPRESSED_PAGE_MAGIC);
+		*((u32 *)data) != F2FS_COMPRESSED_PAGE_MAGIC);
 	return true;
 }
 
@@ -59,7 +62,7 @@ static void f2fs_set_compressed_page(struct page *page,
 		struct inode *inode, pgoff_t index, void *data)
 {
 	SetPagePrivate(page);
-	set_page_private(page, (unsigned long)data);
+	set_page_private_data(page, (unsigned long)data);
 
 	/* i_crypto_info and iv index */
 	page->index = index;
@@ -119,7 +122,7 @@ static void f2fs_put_rpages_wbc(struct compress_ctx *cc,
 
 struct page *f2fs_compress_control_page(struct page *page)
 {
-	return ((struct compress_io_ctx *)page_private(page))->rpages[0];
+	return ((struct compress_io_ctx *)get_page_private_data(page))->rpages[0];
 }
 
 int f2fs_init_compress_ctx(struct compress_ctx *cc)
@@ -658,7 +661,7 @@ out:
 void f2fs_decompress_pages(struct bio *bio, struct page *page, bool verity)
 {
 	struct decompress_io_ctx *dic =
-			(struct decompress_io_ctx *)page_private(page);
+			(struct decompress_io_ctx *)get_page_private_data(page);
 	struct f2fs_sb_info *sbi = F2FS_I_SB(dic->inode);
 	struct f2fs_inode_info *fi= F2FS_I(dic->inode);
 	const struct f2fs_compress_ops *cops =
@@ -873,8 +876,10 @@ static void set_cluster_dirty(struct compress_ctx *cc)
 	int i;
 
 	for (i = 0; i < cc->cluster_size; i++)
-		if (cc->rpages[i])
+		if (cc->rpages[i]) {
 			set_page_dirty(cc->rpages[i]);
+			set_page_private_gcing(cc->rpages[i]);
+		}
 }
 
 static int prepare_compress_overwrite(struct compress_ctx *cc,
@@ -1234,7 +1239,7 @@ void f2fs_compress_write_end_io(struct bio *bio, struct page *page)
 {
 	struct f2fs_sb_info *sbi = bio->bi_private;
 	struct compress_io_ctx *cic =
-			(struct compress_io_ctx *)page_private(page);
+			(struct compress_io_ctx *)get_page_private_data(page);
 	int i;
 
 	if (unlikely(bio->bi_status))
@@ -1250,6 +1255,7 @@ void f2fs_compress_write_end_io(struct bio *bio, struct page *page)
 	for (i = 0; i < cic->nr_rpages; i++) {
 		WARN_ON(!cic->rpages[i]);
 		clear_cold_data(cic->rpages[i]);
+		clear_page_private_gcing(cic->rpages[i]);
 		end_page_writeback(cic->rpages[i]);
 	}
 

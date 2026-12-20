@@ -56,7 +56,9 @@ void f2fs_trace_pid(struct page *page)
 	pid_t pid = task_pid_nr(current);
 	void *p;
 
-	set_page_private(page, (unsigned long)pid);
+	set_page_private(page,
+		(page_private(page) & (1UL << PAGE_PRIVATE_GCING)) |
+		((unsigned long)pid << 1));
 
 retry:
 	if (radix_tree_preload(GFP_NOFS))
@@ -96,7 +98,7 @@ void f2fs_trace_ios(struct f2fs_io_info *fio, int flush)
 	}
 
 	inode = fio->page->mapping->host;
-	pid = page_private(fio->page);
+	pid = page_private(fio->page) >> 1;
 
 	major = MAJOR(inode->i_sb->s_dev);
 	minor = MINOR(inode->i_sb->s_dev);

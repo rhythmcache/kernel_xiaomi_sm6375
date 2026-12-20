@@ -77,7 +77,7 @@ static bool __is_cp_guaranteed(struct page *page)
 	struct f2fs_sb_info *sbi;
 
 	if (fscrypt_is_bounce_page(page))
-		return false;
+		return page_private_gcing(fscrypt_pagecache_page(page));
 
 	if (f2fs_is_compressed_page(page))
 		return false;
@@ -90,6 +90,7 @@ static bool __is_cp_guaranteed(struct page *page)
 			S_ISDIR(inode->i_mode) ||
 			(S_ISREG(inode->i_mode) &&
 			(f2fs_is_atomic_file(inode) || IS_NOQUOTA(inode))) ||
+			page_private_gcing(page) ||
 			is_cold_data(page))
 		return true;
 	return false;
@@ -198,7 +199,7 @@ static void f2fs_verify_bio(struct bio *bio)
 		struct page *page = bv->bv_page;
 		struct decompress_io_ctx *dic;
 
-		dic = (struct decompress_io_ctx *)page_private(page);
+		dic = (struct decompress_io_ctx *)get_page_private_data(page);
 
 		if (dic) {
 			if (refcount_dec_not_one(&dic->ref))
@@ -381,6 +382,7 @@ static void f2fs_write_end_io(struct bio *bio)
 			f2fs_del_fsync_node_entry(sbi, page);
 		dec_page_count(sbi, type);
 		clear_cold_data(page);
+		clear_page_private_gcing(page);
 		end_page_writeback(page);
 	}
 	if (!get_pages(sbi, F2FS_WB_CP_DATA) &&
@@ -520,7 +522,7 @@ static inline void __submit_bio(struct f2fs_sb_info *sbi,
 
 			zero_user_segment(page, 0, PAGE_SIZE);
 			SetPagePrivate(page);
-			set_page_private(page, (unsigned long)DUMMY_WRITTEN_PAGE);
+			set_page_private_data(page, (unsigned long)DUMMY_WRITTEN_PAGE);
 			lock_page(page);
 			if (bio_add_page(bio, page, PAGE_SIZE, 0) < PAGE_SIZE)
 				f2fs_bug_on(sbi, 1);
@@ -2636,6 +2638,8 @@ bool f2fs_should_update_outplace(struct inode *inode, struct f2fs_io_info *fio)
 			return true;
 		if (IS_ATOMIC_WRITTEN_PAGE(fio->page))
 			return true;
+		if (page_private_gcing(fio->page))
+			return true;
 		if (unlikely(is_sbi_flag_set(sbi, SBI_CP_DISABLED) &&
 			f2fs_is_checkpointed_data(sbi, fio->old_blkaddr)))
 			return true;
@@ -2691,6 +2695,7 @@ int f2fs_do_write_data_page(struct f2fs_io_info *fio)
 	if (fio->old_blkaddr == NULL_ADDR) {
 		ClearPageUptodate(page);
 		clear_cold_data(page);
+		clear_page_private_gcing(page);
 		goto out_writepage;
 	}
 got_it:
@@ -2903,6 +2908,7 @@ out:
 	if (err) {
 		ClearPageUptodate(page);
 		clear_cold_data(page);
+		clear_page_private_gcing(page);
 	}
 
 	if (wbc->for_reclaim) {
@@ -3808,6 +3814,7 @@ void f2fs_invalidate_page(struct page *page, unsigned int offset,
 	}
 
 	clear_cold_data(page);
+	clear_page_private_gcing(page);
 
 	if (IS_ATOMIC_WRITTEN_PAGE(page))
 		return f2fs_drop_inmem_page(inode, page);
@@ -3826,6 +3833,7 @@ int f2fs_release_page(struct page *page, gfp_t wait)
 		return 0;
 
 	clear_cold_data(page);
+	clear_page_private_gcing(page);
 	f2fs_clear_page_private(page);
 	return 1;
 }
@@ -3952,7 +3960,7 @@ int f2fs_migrate_page(struct address_space *mapping,
 	}
 
 	if (PagePrivate(page)) {
-		f2fs_set_page_private(newpage, page_private(page));
+		f2fs_set_page_private(newpage, get_page_private_data(page));
 		f2fs_clear_page_private(page);
 	}
 

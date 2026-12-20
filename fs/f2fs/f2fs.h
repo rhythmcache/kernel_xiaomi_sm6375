@@ -1331,13 +1331,13 @@ enum fsync_mode {
  * this value is set in page as a private data which indicate that
  * the page is atomically written, and it is in inmem_pages list.
  */
-#define ATOMIC_WRITTEN_PAGE		((unsigned long)-1)
-#define DUMMY_WRITTEN_PAGE		((unsigned long)-2)
+#define ATOMIC_WRITTEN_PAGE		((unsigned long)-2)
+#define DUMMY_WRITTEN_PAGE		((unsigned long)-4)
 
 #define IS_ATOMIC_WRITTEN_PAGE(page)			\
-		(page_private(page) == (unsigned long)ATOMIC_WRITTEN_PAGE)
+		(get_page_private_data(page) == ATOMIC_WRITTEN_PAGE)
 #define IS_DUMMY_WRITTEN_PAGE(page)			\
-		(page_private(page) == (unsigned long)DUMMY_WRITTEN_PAGE)
+		(get_page_private_data(page) == DUMMY_WRITTEN_PAGE)
 
 #ifdef CONFIG_FS_ENCRYPTION
 #define DUMMY_ENCRYPTION_ENABLED(sbi) \
@@ -3172,6 +3172,44 @@ static inline bool __is_valid_data_blkaddr(block_t blkaddr)
 	return true;
 }
 
+/*
+ * 5.4 predates the v5.15 page-private bitmask. Keep a lightweight version:
+ * the low bit tracks ONGOING_MIGRATION and the remaining bits hold the
+ * existing private data. Pointers are naturally aligned, so only the
+ * non-pointer sentinels need to be even.
+ */
+#define PAGE_PRIVATE_GCING	0
+#define PAGE_PRIVATE_MASK	(~(1UL << PAGE_PRIVATE_GCING))
+
+static inline bool page_private_gcing(struct page *page)
+{
+	return test_bit(PAGE_PRIVATE_GCING, &page_private(page));
+}
+
+static inline void set_page_private_gcing(struct page *page)
+{
+	set_bit(PAGE_PRIVATE_GCING, &page_private(page));
+}
+
+static inline void clear_page_private_gcing(struct page *page)
+{
+	clear_bit(PAGE_PRIVATE_GCING, &page_private(page));
+}
+
+static inline unsigned long get_page_private_data(struct page *page)
+{
+	return page_private(page) & PAGE_PRIVATE_MASK;
+}
+
+static inline void set_page_private_data(struct page *page,
+						unsigned long data)
+{
+	unsigned long flags = page_private(page) &
+				~(PAGE_PRIVATE_MASK);
+
+	set_page_private(page, (data & PAGE_PRIVATE_MASK) | flags);
+}
+
 static inline void f2fs_set_page_private(struct page *page,
 						unsigned long data)
 {
@@ -3180,7 +3218,7 @@ static inline void f2fs_set_page_private(struct page *page,
 
 	get_page(page);
 	SetPagePrivate(page);
-	set_page_private(page, data);
+	set_page_private_data(page, data);
 }
 
 static inline void f2fs_clear_page_private(struct page *page)
