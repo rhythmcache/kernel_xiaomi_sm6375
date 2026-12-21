@@ -1534,16 +1534,20 @@ void activate_task(struct rq *rq, struct task_struct *p, int flags)
 
 void deactivate_task(struct rq *rq, struct task_struct *p, int flags)
 {
-	p->on_rq = (flags & DEQUEUE_SLEEP) ? 0 : TASK_ON_RQ_MIGRATING;
+	/*
+	 * MIGRATING (non-zero) throughout dequeue, as upstream: a waker
+	 * must never transiently observe on_rq == 0 for a task that may
+	 * end up delayed-queued, or it would take the slow wakeup path
+	 * and placement-migrate a still-queued entity.
+	 */
+	WRITE_ONCE(p->on_rq, TASK_ON_RQ_MIGRATING);
 
 	dequeue_task(rq, p, flags);
 
-	/*
-	 * Delayed dequeue: the fair class kept the entity queued, so the
-	 * task is still on the rq despite DEQUEUE_SLEEP.
-	 */
 	if (p->se.sched_delayed)
 		WRITE_ONCE(p->on_rq, TASK_ON_RQ_QUEUED);
+	else if (flags & DEQUEUE_SLEEP)
+		WRITE_ONCE(p->on_rq, 0);
 }
 
 /*
