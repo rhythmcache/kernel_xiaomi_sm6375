@@ -4524,6 +4524,9 @@ static void clear_buddies(struct cfs_rq *cfs_rq, struct sched_entity *se)
 
 static __always_inline void return_cfs_rq_runtime(struct cfs_rq *cfs_rq);
 
+/* Defined below, after dequeue_entity(); needed by set/clear_delayed(). */
+static inline int cfs_rq_throttled(struct cfs_rq *cfs_rq);
+
 static void set_delayed(struct sched_entity *se)
 {
 	se->sched_delayed = 1;
