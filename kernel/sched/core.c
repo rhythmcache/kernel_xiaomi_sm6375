@@ -1523,6 +1523,13 @@ void deactivate_task(struct rq *rq, struct task_struct *p, int flags)
 	p->on_rq = (flags & DEQUEUE_SLEEP) ? 0 : TASK_ON_RQ_MIGRATING;
 
 	dequeue_task(rq, p, flags);
+
+	/*
+	 * Delayed dequeue: the fair class kept the entity queued, so the
+	 * task is still on the rq despite DEQUEUE_SLEEP.
+	 */
+	if (p->se.sched_delayed)
+		WRITE_ONCE(p->on_rq, TASK_ON_RQ_QUEUED);
 }
 
 /*
@@ -2483,8 +2490,22 @@ static int ttwu_remote(struct task_struct *p, int wake_flags)
 	if (task_on_rq_queued(p)) {
 		/* check_preempt_curr() may use rq clock */
 		update_rq_clock(rq);
-		if (p->se.sched_delayed)
+		if (p->se.sched_delayed) {
 			enqueue_task(rq, p, ENQUEUE_NOCLOCK | ENQUEUE_DELAYED);
+
+			/*
+			 * Undo the block-time accounting __schedule() did
+			 * before deactivate_task() delayed this task (5.4
+			 * has no deferred __block_task()); mirrors
+			 * ttwu_do_activate().
+			 */
+			if (p->sched_contributes_to_load)
+				rq->nr_uninterruptible--;
+			if (p->in_iowait) {
+				delayacct_blkio_end(p);
+				atomic_dec(&task_rq(p)->nr_iowait);
+			}
+		}
 		ttwu_do_wakeup(rq, p, wake_flags, &rf);
 		ret = 1;
 	}
