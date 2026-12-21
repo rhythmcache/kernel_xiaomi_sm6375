@@ -279,7 +279,7 @@ static int cass_select_task_rq(struct task_struct *p, int prev_cpu, int sd_flag,
 	 * but on the rq); its wakeup requeues it in place via
 	 * ENQUEUE_DELAYED. Never placement-migrate it.
 	 */
-	if (!rt && p->se.sched_delayed)
+	if (!rt && READ_ONCE(p->se.sched_delayed))
 		return prev_cpu;
 
 	/* Don't balance on exec since we don't know what @p will look like */
