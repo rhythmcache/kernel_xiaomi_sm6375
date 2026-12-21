@@ -178,9 +178,11 @@ static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync, bool rt
 		/*
 		 * Check if this CPU is idle or only has SCHED_IDLE tasks. For
 		 * sync wakes, treat the current CPU as idle if @current is the
-		 * only running task.
+		 * only running task. Delayed-dequeue tasks are blocked but
+		 * still queued (counted in nr_running), so exclude them.
 		 */
-		if ((sync && cpu == this_cpu && rq->nr_running == 1) ||
+		if ((sync && cpu == this_cpu &&
+		     (rq->nr_running - rq->cfs.h_nr_delayed) == 1) ||
 		    available_idle_cpu(cpu) || sched_idle_cpu(cpu)) {
 			/*
 			 * A non-idle candidate may be better for energy
@@ -271,6 +273,14 @@ static int cass_select_task_rq(struct task_struct *p, int prev_cpu, int sd_flag,
 			       int wake_flags, bool rt)
 {
 	bool sync;
+
+	/*
+	 * A delayed-dequeue task is still queued on prev_cpu (blocked
+	 * but on the rq); its wakeup requeues it in place via
+	 * ENQUEUE_DELAYED. Never placement-migrate it.
+	 */
+	if (!rt && p->se.sched_delayed)
+		return prev_cpu;
 
 	/* Don't balance on exec since we don't know what @p will look like */
 	if (sd_flag & SD_BALANCE_EXEC)
