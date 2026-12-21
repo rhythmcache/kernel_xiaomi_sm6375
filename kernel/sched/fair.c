@@ -10882,13 +10882,13 @@ static void attach_task_cfs_rq(struct task_struct *p)
 
 static void switched_from_fair(struct rq *rq, struct task_struct *p)
 {
-	detach_task_cfs_rq(p);
-
 	/*
-	 * Core's dequeue_task() wrapper is TU-local to core.c in 5.4, so
-	 * dequeue the delayed entity directly here. Full delayed dequeue
-	 * (DEQUEUE_DELAYED handling in dequeue_entity) lands in the
-	 * implement commit.
+	 * Dequeue a delayed entity while still attached to the fair
+	 * class (upstream 98442f0ccd82 does this in core before
+	 * switched_from; 5.4 setscheduler paths already pre-dequeue
+	 * with DEQUEUE_MOVE, so this is defensive). Core's
+	 * dequeue_task() wrapper is TU-local to core.c in 5.4, so
+	 * dequeue directly here.
 	 */
 	if (p->se.sched_delayed) {
 		dequeue_entities(rq, &p->se,
@@ -10896,6 +10896,7 @@ static void switched_from_fair(struct rq *rq, struct task_struct *p)
 		p->se.sched_delayed = 0;
 	}
 
+	detach_task_cfs_rq(p);
 	p->se.rel_deadline = 0;
 }
 
@@ -11068,7 +11069,6 @@ void online_fair_sched_group(struct task_group *tg)
 void unregister_fair_sched_group(struct task_group *tg)
 {
 	unsigned long flags;
-	struct rq *rq;
 	int cpu;
 
 	for_each_possible_cpu(cpu) {
