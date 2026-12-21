@@ -10886,19 +10886,7 @@ static void attach_task_cfs_rq(struct task_struct *p)
 
 static void switched_from_fair(struct rq *rq, struct task_struct *p)
 {
-	/*
-	 * Dequeue a delayed entity while still attached to the fair
-	 * class (upstream 98442f0ccd82 does this in core before
-	 * switched_from; 5.4 setscheduler paths already pre-dequeue
-	 * with DEQUEUE_MOVE, so this is defensive). Core's
-	 * dequeue_task() wrapper is TU-local to core.c in 5.4, so
-	 * dequeue directly here.
-	 */
-	if (p->se.sched_delayed) {
-		dequeue_entities(rq, &p->se,
-				 DEQUEUE_NOCLOCK | DEQUEUE_SLEEP | DEQUEUE_DELAYED);
-		p->se.sched_delayed = 0;
-	}
+	SCHED_WARN_ON(p->se.sched_delayed);
 
 	detach_task_cfs_rq(p);
 	p->se.rel_deadline = 0;
