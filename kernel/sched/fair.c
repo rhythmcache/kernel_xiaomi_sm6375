@@ -7433,9 +7433,10 @@ static void check_preempt_wakeup(struct rq *rq, struct task_struct *p, int wake_
 
 		/*
 		 * Because p is enqueued, nse being null can only mean that we
-		 * dequeued a delayed task.
+		 * dequeued a delayed task. If there are still entities queued in
+		 * cfs, check if the next one will be p.
 		 */
-		if (!nse)
+		if (!nse && cfs_rq_of(se)->nr_running)
 			continue;
 
 		break;
