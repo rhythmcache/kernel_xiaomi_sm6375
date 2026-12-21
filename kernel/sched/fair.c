@@ -5732,11 +5732,18 @@ static void requeue_delayed_entity(struct sched_entity *se)
 	SCHED_WARN_ON(!se->on_rq);
 
 	if (update_entity_lag(cfs_rq, se)) {
+		/*
+		 * The entity is still counted in nr_running while out of
+		 * the tree; exclude it so place_entity() does not see a
+		 * stale count (and a zero load for a sole entity).
+		 */
+		cfs_rq->nr_running--;
 		if (se != cfs_rq->curr)
 			__dequeue_entity(cfs_rq, se);
 		place_entity(cfs_rq, se, 0);
 		if (se != cfs_rq->curr)
 			__enqueue_entity(cfs_rq, se);
+		cfs_rq->nr_running++;
 	}
 
 	update_load_avg(cfs_rq, se, 0);
@@ -5759,11 +5766,6 @@ enqueue_task_fair(struct rq *rq, struct task_struct *p, int flags)
 	int task_new = !(flags & ENQUEUE_WAKEUP);
 	int h_nr_delayed = 0;
 
-	if ((flags & ENQUEUE_DELAYED) || (se->sched_delayed && se->on_rq)) {
-		requeue_delayed_entity(se);
-		return;
-	}
-
 	/*
 	 * The code below (indirectly) updates schedutil which looks at
 	 * the cfs_rq utilization to select a frequency.
@@ -5773,6 +5775,11 @@ enqueue_task_fair(struct rq *rq, struct task_struct *p, int flags)
 	if (!(p->se.sched_delayed &&
 	      (task_on_rq_migrating(p) || (flags & ENQUEUE_RESTORE))))
 		util_est_enqueue(&rq->cfs, p);
+
+	if ((flags & ENQUEUE_DELAYED) || (se->sched_delayed && se->on_rq)) {
+		requeue_delayed_entity(se);
+		return;
+	}
 
 	/*
 	 * If in_iowait is set, the code below may not trigger any cpufreq
