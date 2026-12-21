@@ -4493,6 +4493,9 @@ static __always_inline void return_cfs_rq_runtime(struct cfs_rq *cfs_rq);
 static inline void finish_delayed_dequeue_entity(struct sched_entity *se)
 {
 	se->sched_delayed = 0;
+
+	if (sched_feat(DELAY_ZERO) && se->vlag > 0)
+		se->vlag = 0;
 }
 
 static bool
@@ -5641,8 +5644,22 @@ static inline void update_overutilized_status(struct rq *rq) { }
 
 static void requeue_delayed_entity(struct sched_entity *se)
 {
+	struct cfs_rq *cfs_rq = cfs_rq_of(se);
+
 	SCHED_WARN_ON(!se->sched_delayed);
 	SCHED_WARN_ON(!se->on_rq);
+
+	if (sched_feat(DELAY_ZERO)) {
+		update_entity_lag(cfs_rq, se);
+		if (se->vlag > 0) {
+			if (se != cfs_rq->curr)
+				__dequeue_entity(cfs_rq, se);
+			se->vlag = 0;
+			place_entity(cfs_rq, se, 0);
+			if (se != cfs_rq->curr)
+				__enqueue_entity(cfs_rq, se);
+		}
+	}
 
 	se->sched_delayed = 0;
 }
