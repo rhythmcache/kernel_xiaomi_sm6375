@@ -712,6 +712,9 @@ static inline long se_weight(struct sched_entity *se)
 
 static inline long se_runnable(struct sched_entity *se)
 {
+	if (se->sched_delayed)
+		return 0;
+
 	return scale_load_down(se->runnable_weight);
 }
 
