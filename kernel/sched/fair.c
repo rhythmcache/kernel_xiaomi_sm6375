@@ -5660,7 +5660,7 @@ static void hrtick_start_fair(struct rq *rq, struct task_struct *p)
 
 	SCHED_WARN_ON(task_rq(p) != rq);
 
-	if (rq->cfs.h_nr_running > 1) {
+	if ((rq->cfs.h_nr_running - rq->cfs.h_nr_delayed) > 1) {
 		u64 slice = se->slice;
 		u64 ran = se->sum_exec_runtime - se->prev_sum_exec_runtime;
 		s64 delta = slice - ran;
@@ -6009,9 +6009,9 @@ static struct {
 static int sched_idle_cpu(int cpu)
 {
 	struct rq *rq = cpu_rq(cpu);
+	unsigned int nr = rq->nr_running - cfs_h_nr_delayed(rq);
 
-	return unlikely(rq->nr_running == rq->cfs.idle_h_nr_running &&
-			rq->nr_running);
+	return unlikely(nr == rq->cfs.idle_h_nr_running && nr);
 }
 
 static unsigned long cpu_runnable_load(struct rq *rq)
@@ -6027,7 +6027,8 @@ static unsigned long capacity_of(int cpu)
 static unsigned long cpu_avg_load_per_task(int cpu)
 {
 	struct rq *rq = cpu_rq(cpu);
-	unsigned long nr_running = READ_ONCE(rq->cfs.h_nr_running);
+	unsigned long nr_running = READ_ONCE(rq->cfs.h_nr_running) -
+				   READ_ONCE(rq->cfs.h_nr_delayed);
 	unsigned long load_avg = cpu_runnable_load(rq);
 
 	if (nr_running)
@@ -8824,9 +8825,10 @@ static inline void update_sg_lb_stats(struct lb_env *env,
 
 		sgs->group_load += cpu_runnable_load(rq);
 		sgs->group_util += cpu_util(i);
-		sgs->sum_nr_running += rq->cfs.h_nr_running;
+		sgs->sum_nr_running += rq->cfs.h_nr_running -
+				       cfs_h_nr_delayed(rq);
 
-		nr_running = rq->nr_running;
+		nr_running = rq->nr_running - cfs_h_nr_delayed(rq);
 		if (nr_running > 1)
 			*sg_status |= SG_OVERLOAD;
 
@@ -10673,7 +10675,7 @@ out:
 	 * have been enqueued in the meantime. Since we're not going idle,
 	 * pretend we pulled a task.
 	 */
-	if (this_rq->cfs.h_nr_running && !pulled_task)
+	if ((this_rq->cfs.h_nr_running - cfs_h_nr_delayed(this_rq)) && !pulled_task)
 		pulled_task = 1;
 
 	/* Move the next balance forward */
