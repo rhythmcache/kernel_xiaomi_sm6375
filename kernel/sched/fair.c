@@ -6010,6 +6010,12 @@ static struct {
 
 #endif /* CONFIG_NO_HZ_COMMON */
 
+static inline unsigned int cfs_h_nr_delayed(struct rq *rq)
+{
+	/* This tree's h_nr_delayed directly counts delayed tasks. */
+	return rq->cfs.h_nr_delayed;
+}
+
 /* CPU only has SCHED_IDLE tasks enqueued */
 static int sched_idle_cpu(int cpu)
 {
@@ -6087,12 +6093,6 @@ static int wake_wide(struct task_struct *p)
 	if (slave < factor || master < slave * factor)
 		return 0;
 	return 1;
-}
-
-static inline unsigned int cfs_h_nr_delayed(struct rq *rq)
-{
-	/* This tree's h_nr_delayed directly counts delayed tasks. */
-	return rq->cfs.h_nr_delayed;
 }
 
 /*
