@@ -7415,14 +7415,30 @@ static void check_preempt_wakeup(struct rq *rq, struct task_struct *p, int wake_
 	find_matching_se(&se, &pse);
 	update_curr(cfs_rq_of(se));
 	BUG_ON(!pse);
-	if (pick_eevdf(cfs_rq_of(se)) == pse) {
+
+	for (;;) {
+		struct sched_entity *nse;
+
+		nse = pick_next_entity(rq, cfs_rq_of(se), se);
+		/* If @p has become the most eligible task, force preemption */
+		if (nse == pse) {
+			/*
+			 * Bias pick_next to pick the sched entity that is
+			 * triggering this preemption.
+			 */
+			if (!next_buddy_marked)
+				set_next_buddy(pse);
+			goto preempt;
+		}
+
 		/*
-		 * Bias pick_next to pick the sched entity that is
-		 * triggering this preemption.
+		 * Because p is enqueued, nse being null can only mean that we
+		 * dequeued a delayed task.
 		 */
-		if (!next_buddy_marked)
-			set_next_buddy(pse);
-		goto preempt;
+		if (!nse)
+			continue;
+
+		break;
 	}
 
 	return;
