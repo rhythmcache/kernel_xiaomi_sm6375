@@ -1544,10 +1544,8 @@ void deactivate_task(struct rq *rq, struct task_struct *p, int flags)
 
 	dequeue_task(rq, p, flags);
 
-	if (p->se.sched_delayed)
-		WRITE_ONCE(p->on_rq, TASK_ON_RQ_QUEUED);
-	else if (flags & DEQUEUE_SLEEP)
-		WRITE_ONCE(p->on_rq, 0);
+	if (flags & DEQUEUE_SLEEP)
+		WRITE_ONCE(p->on_rq, p->se.sched_delayed ? TASK_ON_RQ_QUEUED : 0);
 }
 
 /*

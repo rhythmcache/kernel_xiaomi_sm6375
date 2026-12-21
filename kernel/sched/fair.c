@@ -4465,7 +4465,8 @@ enqueue_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
 	if (!curr)
 		place_entity(cfs_rq, se, flags);
 
-	enqueue_runnable_load_avg(cfs_rq, se);
+	if (!se->sched_delayed)
+		enqueue_runnable_load_avg(cfs_rq, se);
 	account_entity_enqueue(cfs_rq, se);
 
 	/* Entity has migrated, no longer consider this task hot */
@@ -4639,13 +4640,6 @@ dequeue_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
 
 	if (flags & DEQUEUE_DELAYED)
 		clear_delayed(se);
-	else
-		/*
-		 * Successful dequeue: a delayed entity that is dequeued
-		 * without DEQUEUE_DELAYED (e.g. migration) must not keep
-		 * a stale sched_delayed flag.
-		 */
-		se->sched_delayed = 0;
 
 	return true;
 }
