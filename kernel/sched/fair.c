@@ -10681,7 +10681,7 @@ out:
 	 * have been enqueued in the meantime. Since we're not going idle,
 	 * pretend we pulled a task.
 	 */
-	if ((this_rq->cfs.h_nr_running - cfs_h_nr_delayed(this_rq)) && !pulled_task)
+	if (this_rq->cfs.h_nr_running && !pulled_task)
 		pulled_task = 1;
 
 	/* Move the next balance forward */
