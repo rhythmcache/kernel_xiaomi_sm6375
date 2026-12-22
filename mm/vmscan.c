@@ -4335,7 +4335,8 @@ static bool isolate_page(struct lruvec *lruvec, struct page *page, struct scan_c
 }
 
 static int scan_pages(struct lruvec *lruvec, struct scan_control *sc,
-		      int type, int tier, struct list_head *list)
+		      int type, int tier, struct list_head *list,
+		      int *nr_isolated)
 {
 	int i;
 	int gen;
@@ -4402,6 +4403,8 @@ static int scan_pages(struct lruvec *lruvec, struct scan_control *sc,
 	__count_memcg_events(memcg, item, isolated);
 	__count_memcg_events(memcg, PGREFILL, sorted);
 
+	*nr_isolated = isolated;
+
 	/*
 	 * There might not be eligible pages due to reclaim_idx, may_unmap and
 	 * may_writepage. Check the remaining to prevent livelock if it's not
@@ -4459,11 +4462,11 @@ static int get_type_to_scan(struct lruvec *lruvec, int swappiness, int *tier_idx
 }
 
 static int isolate_pages(struct lruvec *lruvec, struct scan_control *sc, int swappiness,
-			 int *type_scanned, struct list_head *list)
+			 int *type_scanned, int *nr_isolated, struct list_head *list)
 {
 	int i;
 	int type;
-	int scanned;
+	int scanned = 0;
 	int tier = -1;
 	DEFINE_MIN_SEQ(lruvec);
 
@@ -4487,7 +4490,7 @@ static int isolate_pages(struct lruvec *lruvec, struct scan_control *sc, int swa
 		if (tier < 0)
 			tier = get_tier_idx(lruvec, type);
 
-		scanned = scan_pages(lruvec, sc, type, tier, list);
+		scanned = scan_pages(lruvec, sc, type, tier, list, nr_isolated);
 		if (scanned)
 			break;
 
@@ -4510,6 +4513,7 @@ static int evict_pages(struct lruvec *lruvec, struct scan_control *sc, int swapp
 	LIST_HEAD(clean);
 	struct page *page;
 	struct page *next;
+	int nr_isolated = 0;
 	enum vm_event_item item;
 	struct reclaim_stat stat;
 	struct lru_gen_mm_walk *walk;
@@ -4519,7 +4523,8 @@ static int evict_pages(struct lruvec *lruvec, struct scan_control *sc, int swapp
 
 	spin_lock_irq(&pgdat->lru_lock);
 
-	scanned = isolate_pages(lruvec, sc, swappiness, &type, &list);
+	scanned = isolate_pages(lruvec, sc, swappiness, &type, &nr_isolated,
+				&list);
 
 	scanned += try_to_inc_min_seq(lruvec, swappiness);
 
@@ -4530,6 +4535,9 @@ static int evict_pages(struct lruvec *lruvec, struct scan_control *sc, int swapp
 
 	if (list_empty(&list))
 		return scanned;
+
+	/* Outside lru_lock with preemption enabled: use mod_node_page_state(). */
+	mod_node_page_state(pgdat, NR_ISOLATED_ANON + type, nr_isolated);
 retry:
 	reclaimed = shrink_page_list(&list, pgdat, sc, 0, &stat, false);
 	sc->nr_reclaimed += reclaimed;
@@ -4587,6 +4595,8 @@ retry:
 		skip_retry = true;
 		goto retry;
 	}
+
+	mod_node_page_state(pgdat, NR_ISOLATED_ANON + type, -nr_isolated);
 
 	if (need_swapping && type == LRU_GEN_ANON)
 		*need_swapping = true;
