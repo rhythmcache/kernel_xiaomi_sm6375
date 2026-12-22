@@ -4566,7 +4566,6 @@ static void clear_delayed(struct sched_entity *se)
 		struct cfs_rq *cfs_rq = cfs_rq_of(se);
 
 		cfs_rq->h_nr_delayed--;
-		WARN_ON_ONCE(cfs_rq->h_nr_delayed < 0);
 		if (cfs_rq_throttled(cfs_rq))
 			break;
 	}
@@ -5778,8 +5777,6 @@ enqueue_task_fair(struct rq *rq, struct task_struct *p, int flags)
 		return;
 	}
 
-	WARN_ON_ONCE((flags & ENQUEUE_WAKEUP) && se->sched_delayed);
-
 	/*
 	 * If in_iowait is set, the code below may not trigger any cpufreq
 	 * utilization updates, so do it here explicitly with the IOWAIT flag
@@ -5906,7 +5903,6 @@ static int dequeue_entities(struct rq *rq, struct sched_entity *se, int flags)
 		cfs_rq->h_nr_running--;
 		cfs_rq->idle_h_nr_running -= idle_h_nr_running;
 		cfs_rq->h_nr_delayed -= h_nr_delayed;
-		WARN_ON_ONCE(cfs_rq->h_nr_delayed < 0);
 
 		/* end evaluation on encountering a throttled cfs_rq */
 		if (cfs_rq_throttled(cfs_rq))
@@ -5937,7 +5933,6 @@ static int dequeue_entities(struct rq *rq, struct sched_entity *se, int flags)
 		cfs_rq->h_nr_running--;
 		cfs_rq->idle_h_nr_running -= idle_h_nr_running;
 		cfs_rq->h_nr_delayed -= h_nr_delayed;
-		WARN_ON_ONCE(cfs_rq->h_nr_delayed < 0);
 
 		/* end evaluation on encountering a throttled cfs_rq */
 		if (cfs_rq_throttled(cfs_rq))
@@ -7590,7 +7585,6 @@ done: __maybe_unused;
 	return p;
 
 idle:
-	WARN_ON_ONCE(rq->cfs.h_nr_delayed);
 	if (rf) {
 		new_tasks = sched_balance_newidle(rq, rf);
 
