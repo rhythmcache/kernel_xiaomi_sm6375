@@ -2480,7 +2480,14 @@ static void high_work_func(struct work_struct *work)
 	struct mem_cgroup *memcg;
 
 	memcg = container_of(work, struct mem_cgroup, high_work);
+	/*
+	 * try_charge() queues high_work without taking a css reference; the
+	 * memcg may already be offline by the time the work item runs.
+	 */
+	if (!css_tryget_online(&memcg->css))
+		return;
 	reclaim_high(memcg, MEMCG_CHARGE_BATCH, GFP_KERNEL);
+	css_put(&memcg->css);
 }
 
 /*
@@ -2617,6 +2624,17 @@ void mem_cgroup_handle_over_high(void)
 
 	if (likely(!nr_pages))
 		return;
+
+	/*
+	 * A dying task (exiting, OOM victim, or fatal signal pending) is about
+	 * to release its memory; do not spend time reclaiming or throttle it
+	 * on memory.high.  should_force_charge() is the 5.4 equivalent of
+	 * mainline's task_is_dying().
+	 */
+	if (unlikely(should_force_charge())) {
+		current->memcg_nr_pages_over_high = 0;
+		return;
+	}
 
 	memcg = get_mem_cgroup_from_mm(current->mm);
 	reclaim_high(memcg, nr_pages, GFP_KERNEL);
