@@ -23,6 +23,19 @@ static inline int page_is_file_cache(struct page *page)
 	return !PageSwapBacked(page);
 }
 
+/**
+ * page_flags_is_file_lru - Should the page be on a file LRU or anon LRU?
+ * @flags: the page's flags from the read-modify-write critical section
+ *
+ * Just like page_is_file_cache() but takes the flags directly, so callers
+ * that atomically update page->flags can derive the LRU type from the
+ * exact old flags that were observed.
+ */
+static inline int page_flags_is_file_lru(const unsigned long *flags)
+{
+	return !test_bit(PG_swapbacked, flags);
+}
+
 static __always_inline void __update_lru_size(struct lruvec *lruvec,
 				enum lru_list lru, enum zone_type zid,
 				long nr_pages)
@@ -176,9 +189,8 @@ static inline bool lru_gen_is_active(struct lruvec *lruvec, int gen)
 }
 
 static inline void lru_gen_update_size(struct lruvec *lruvec, struct page *page,
-				       int old_gen, int new_gen)
+				       int old_gen, int new_gen, int type)
 {
-	int type = page_is_file_cache(page);
 	int zone = page_zonenum(page);
 	int delta = hpage_nr_pages(page);
 	enum lru_list lru = type * LRU_INACTIVE_FILE;
@@ -257,7 +269,7 @@ static inline bool lru_gen_add_page(struct lruvec *lruvec, struct page *page, bo
 	/* see the comment on MIN_NR_GENS about PG_active */
 	set_mask_bits(&page->flags, LRU_GEN_MASK | BIT(PG_active), flags);
 
-	lru_gen_update_size(lruvec, page, -1, gen);
+	lru_gen_update_size(lruvec, page, -1, gen, type);
 	/* for rotate_reclaimable_page() */
 	if (reclaiming)
 		list_add_tail(&page->lru, &lrugen->lists[gen][type][zone]);
@@ -283,7 +295,7 @@ static inline bool lru_gen_del_page(struct lruvec *lruvec, struct page *page, bo
 	flags = set_mask_bits(&page->flags, LRU_GEN_MASK, flags);
 	gen = ((flags & LRU_GEN_MASK) >> LRU_GEN_PGOFF) - 1;
 
-	lru_gen_update_size(lruvec, page, gen, -1);
+	lru_gen_update_size(lruvec, page, gen, -1, page_is_file_cache(page));
 	list_del(&page->lru);
 
 	return true;
