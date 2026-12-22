@@ -3948,14 +3948,13 @@ done:
 }
 
 static bool should_run_aging(struct lruvec *lruvec, unsigned long max_seq, unsigned long *min_seq,
-			     struct scan_control *sc, bool can_swap, unsigned long *nr_to_scan)
+			     bool can_swap, unsigned long *nr_to_scan)
 {
 	int gen, type, zone;
 	unsigned long old = 0;
 	unsigned long young = 0;
 	unsigned long total = 0;
 	struct lru_gen_struct *lrugen = &lruvec->lrugen;
-	struct mem_cgroup *memcg = lruvec_memcg(lruvec);
 
 	for (type = !can_swap; type < ANON_AND_FILE; type++) {
 		unsigned long seq;
@@ -3977,8 +3976,7 @@ static bool should_run_aging(struct lruvec *lruvec, unsigned long max_seq, unsig
 		}
 	}
 
-	/* try to scrape all its memory if this memcg was deleted */
-	*nr_to_scan = mem_cgroup_online(memcg) ? (total >> sc->priority) : total;
+	*nr_to_scan = total;
 
 	/*
 	 * The aging tries to be lazy to reduce the overhead, while the eviction
@@ -4020,7 +4018,12 @@ static bool age_lruvec(struct lruvec *lruvec, struct scan_control *sc, unsigned 
 	if (prot == MEMCG_PROT_MIN)
 		return false;
 
-	need_aging = should_run_aging(lruvec, max_seq, min_seq, sc, swappiness, &nr_to_scan);
+	need_aging = should_run_aging(lruvec, max_seq, min_seq, swappiness, &nr_to_scan);
+	/* should_run_aging() returns the unscaled total; restore priority scaling
+	 * for the min_ttl "too small to be helpful" check below. Offlined memcgs
+	 * are scraped in full and are not scaled. */
+	if (mem_cgroup_online(memcg))
+		nr_to_scan >>= sc->priority;
 
 	if (min_ttl) {
 		int gen = lru_gen_from_seq(min_seq[LRU_GEN_FILE]);
@@ -4612,26 +4615,36 @@ retry:
 static unsigned long get_nr_to_scan(struct lruvec *lruvec, struct scan_control *sc,
 				    bool can_swap, bool *need_aging)
 {
+	bool success;
 	unsigned long nr_to_scan;
+	struct mem_cgroup *memcg = lruvec_memcg(lruvec);
 	DEFINE_MAX_SEQ(lruvec);
 	DEFINE_MIN_SEQ(lruvec);
 
-	*need_aging = should_run_aging(lruvec, max_seq, min_seq, sc, can_swap, &nr_to_scan);
-	if (!*need_aging)
+	*need_aging = success = should_run_aging(lruvec, max_seq, min_seq,
+						 can_swap, &nr_to_scan);
+
+	/*
+	 * Try to scrape all its memory if this memcg was deleted, but only while
+	 * eviction can make progress without aging. At MIN_NR_GENS, allow
+	 * try_to_inc_max_seq() below to rotate generations so the remaining
+	 * pages of an offlined memcg stay evictable in MGLRU v1.
+	 */
+	if (nr_to_scan && !mem_cgroup_online(memcg) &&
+	    min_seq[!can_swap] + MIN_NR_GENS <= max_seq)
 		return nr_to_scan;
 
-	/* skip the aging path at the default priority */
-	if (sc->priority == DEF_PRIORITY)
-		goto done;
+	/* try to get away with not aging at the default priority */
+	if (!success || sc->priority == DEF_PRIORITY)
+		return nr_to_scan >> sc->priority;
 
 	/* leave the work to lru_gen_age_node() */
 	if (current_is_kswapd())
 		return 0;
 
-	if (try_to_inc_max_seq(lruvec, max_seq, sc, can_swap, false))
-		return nr_to_scan;
-done:
-	return min_seq[!can_swap] + MIN_NR_GENS <= max_seq ? nr_to_scan : 0;
+	/* stop scanning this lruvec as it's low on cold folios */
+	return try_to_inc_max_seq(lruvec, max_seq, sc, can_swap, false) ?
+		(nr_to_scan >> sc->priority) : 0;
 }
 
 static bool should_abort_scan(struct lruvec *lruvec, unsigned long seq,
