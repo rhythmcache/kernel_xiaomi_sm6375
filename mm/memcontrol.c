@@ -6468,6 +6468,65 @@ static ssize_t memory_oom_group_write(struct kernfs_open_file *of,
 	return nbytes;
 }
 
+static ssize_t memory_reclaim(struct kernfs_open_file *of, char *buf,
+			      size_t nbytes, loff_t off)
+{
+	struct mem_cgroup *memcg = mem_cgroup_from_css(of_css(of));
+	unsigned int nr_retries = MEM_CGROUP_RECLAIM_RETRIES;
+	unsigned long nr_to_reclaim, nr_reclaimed = 0;
+	char *old_buf;
+	int err = 0;
+
+	buf = strstrip(buf);
+	if (!buf)
+		return -EINVAL;
+
+	old_buf = buf;
+	nr_to_reclaim = memparse(buf, &buf) / PAGE_SIZE;
+	if (buf == old_buf || *strstrip(buf))
+		return -EINVAL;
+
+	/*
+	 * 5.4 has no mem_cgroup_is_dying(); css_tryget_online() rejects an
+	 * offline cgroup and pins the memcg for the duration of reclaim so
+	 * cgroup_rmdir() cannot free it underneath us.
+	 */
+	if (!css_tryget_online(&memcg->css))
+		return -EAGAIN;
+
+	while (nr_reclaimed < nr_to_reclaim) {
+		/* Will converge on zero; clamped to SWAP_CLUSTER_MAX in vmscan. */
+		unsigned long batch_size = (nr_to_reclaim - nr_reclaimed) / 4;
+		unsigned long reclaimed;
+
+		if (signal_pending(current)) {
+			err = -EINTR;
+			break;
+		}
+
+		/*
+		 * This is the final attempt, drain percpu lru caches in the
+		 * hope of introducing more evictable pages for
+		 * try_to_free_mem_cgroup_pages().
+		 */
+		if (!nr_retries)
+			lru_add_drain_all();
+
+		reclaimed = try_to_free_mem_cgroup_pages(memcg, batch_size,
+					GFP_KERNEL, true);
+
+		if (!reclaimed && !nr_retries--) {
+			err = -EAGAIN;
+			break;
+		}
+
+		nr_reclaimed += reclaimed;
+	}
+
+	css_put(&memcg->css);
+	return err ? err : nbytes;
+}
+
 static struct cftype memory_files[] = {
 	{
 		.name = "current",
@@ -6525,6 +6584,11 @@ static struct cftype memory_files[] = {
 		.flags = CFTYPE_NOT_ON_ROOT | CFTYPE_NS_DELEGATABLE,
 		.seq_show = memory_oom_group_show,
 		.write = memory_oom_group_write,
+	},
+	{
+		.name = "reclaim",
+		.flags = CFTYPE_NS_DELEGATABLE,
+		.write = memory_reclaim,
 	},
 	{ }	/* terminate */
 };
