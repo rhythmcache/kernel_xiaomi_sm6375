@@ -4718,7 +4718,7 @@ static bool should_abort_scan(struct lruvec *lruvec, unsigned long seq,
 static void lru_gen_shrink_lruvec(struct lruvec *lruvec, struct scan_control *sc)
 {
 	struct blk_plug plug;
-	bool need_aging = false;
+	bool need_aging = false, should_age = false;
 	bool need_swapping = false;
 	unsigned long scanned = 0;
 	unsigned long reclaimed = sc->nr_reclaimed;
@@ -4746,6 +4746,13 @@ static void lru_gen_shrink_lruvec(struct lruvec *lruvec, struct scan_control *sc
 		if (!nr_to_scan)
 			goto done;
 
+		/* Aging was triggered on the eviction path, not left to kswapd.
+		 * Offlined memcgs take the early full-scrape return in
+		 * get_nr_to_scan() without aging, so exclude them here. */
+		if (mem_cgroup_online(lruvec_memcg(lruvec)) && need_aging &&
+		    !current_is_kswapd() && sc->priority != DEF_PRIORITY)
+			should_age = true;
+
 		delta = evict_pages(nr_to_scan, lruvec, sc, swappiness,
 				    &need_swapping);
 		if (!delta)
@@ -4756,6 +4763,15 @@ static void lru_gen_shrink_lruvec(struct lruvec *lruvec, struct scan_control *sc
 			break;
 
 		if (should_abort_scan(lruvec, max_seq, sc, need_swapping))
+			break;
+
+		/*
+		 * Root reclaim needs rotation when low on cold folios for
+		 * fairness; cgroup reclaim gets fairness from the iterator
+		 * (upstream 12316f7902f8).  Our v1 get_nr_to_scan() already
+		 * continues scanning after aging instead of aborting.
+		 */
+		if (global_reclaim(sc) && should_age)
 			break;
 
 		cond_resched();
