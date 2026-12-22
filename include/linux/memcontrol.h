@@ -14,6 +14,7 @@
 #include <linux/vm_event_item.h>
 #include <linux/hardirq.h>
 #include <linux/jump_label.h>
+#include <linux/cache.h>
 #include <linux/page_counter.h>
 #include <linux/vmpressure.h>
 #include <linux/eventfd.h>
@@ -124,7 +125,12 @@ struct mem_cgroup_per_node {
 	struct lruvec_stat __percpu *lruvec_stat_cpu;
 	atomic_long_t		lruvec_stat[NR_VM_NODE_STAT_ITEMS];
 
-	unsigned long		lru_zone_size[MAX_NR_ZONES][NR_LRU_LISTS];
+	/*
+	 * Keep lruvec on its own cacheline: lru_zone_size[] is written on
+	 * every LRU update and sharing a line with lruvec regressed
+	 * performance upstream (see f59adcf59332).
+	 */
+	unsigned long		lru_zone_size[MAX_NR_ZONES][NR_LRU_LISTS] ____cacheline_aligned_in_smp;
 
 	struct mem_cgroup_reclaim_iter	iter[DEF_PRIORITY + 1];
 
@@ -296,7 +302,13 @@ struct mem_cgroup {
 	atomic_long_t		vmstats[MEMCG_NR_STAT];
 	atomic_long_t		vmevents[NR_VM_EVENT_ITEMS];
 
-	/* memory.events */
+	/*
+	 * memory.events is bumped for this memcg and all its ancestors; keep
+	 * it off the vmstats cachelines to avoid false sharing (c1afbd5de131).
+	 */
+	MEMCG_PADDING(_pad_events_);
+
+	/* memory.events and memory.events.local */
 	atomic_long_t		memory_events[MEMCG_NR_MEMORY_EVENTS];
 	atomic_long_t		memory_events_local[MEMCG_NR_MEMORY_EVENTS];
 
