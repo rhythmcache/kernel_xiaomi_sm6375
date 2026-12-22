@@ -80,7 +80,7 @@ static void hugetlb_cgroup_init(struct hugetlb_cgroup *h_cgroup,
 
 		if (parent_h_cgroup)
 			parent = &parent_h_cgroup->hugepage[idx];
-		page_counter_init(counter, parent);
+		page_counter_init(counter, parent, false);
 
 		limit = round_down(PAGE_COUNTER_MAX,
 				   1 << huge_page_order(&hstates[idx]));

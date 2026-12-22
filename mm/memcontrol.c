@@ -1339,25 +1339,19 @@ void mem_cgroup_update_lru_size(struct lruvec *lruvec, enum lru_list lru,
  */
 static unsigned long mem_cgroup_margin(struct mem_cgroup *memcg)
 {
-	unsigned long margin = 0;
-	unsigned long count;
-	unsigned long limit;
-
-	count = page_counter_read(&memcg->memory);
-	limit = READ_ONCE(memcg->memory.max);
-	if (count < limit)
-		margin = limit - count;
+	long margin = page_counter_margin(&memcg->memory);
 
 	if (do_memsw_account()) {
-		count = page_counter_read(&memcg->memsw);
-		limit = READ_ONCE(memcg->memsw.max);
+		unsigned long count = page_counter_read(&memcg->memsw);
+		unsigned long limit = READ_ONCE(memcg->memsw.max);
+
 		if (count <= limit)
-			margin = min(margin, limit - count);
+			margin = min(margin, (long)(limit - count));
 		else
 			margin = 0;
 	}
 
-	return margin;
+	return max(margin, 0L);
 }
 
 /*
@@ -5226,17 +5220,17 @@ mem_cgroup_css_alloc(struct cgroup_subsys_state *parent_css)
 	}
 	if (parent && parent->use_hierarchy) {
 		memcg->use_hierarchy = true;
-		page_counter_init(&memcg->memory, &parent->memory);
-		page_counter_init(&memcg->swap, &parent->swap);
-		page_counter_init(&memcg->memsw, &parent->memsw);
-		page_counter_init(&memcg->kmem, &parent->kmem);
-		page_counter_init(&memcg->tcpmem, &parent->tcpmem);
+		page_counter_init(&memcg->memory, &parent->memory, true);
+		page_counter_init(&memcg->swap, &parent->swap, false);
+		page_counter_init(&memcg->memsw, &parent->memsw, false);
+		page_counter_init(&memcg->kmem, &parent->kmem, false);
+		page_counter_init(&memcg->tcpmem, &parent->tcpmem, false);
 	} else {
-		page_counter_init(&memcg->memory, NULL);
-		page_counter_init(&memcg->swap, NULL);
-		page_counter_init(&memcg->memsw, NULL);
-		page_counter_init(&memcg->kmem, NULL);
-		page_counter_init(&memcg->tcpmem, NULL);
+		page_counter_init(&memcg->memory, NULL, true);
+		page_counter_init(&memcg->swap, NULL, false);
+		page_counter_init(&memcg->memsw, NULL, false);
+		page_counter_init(&memcg->kmem, NULL, false);
+		page_counter_init(&memcg->tcpmem, NULL, false);
 		/*
 		 * Deeper hierachy with use_hierarchy == false doesn't make
 		 * much sense so let cgroup subsystem know about this
