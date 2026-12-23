@@ -28,12 +28,8 @@ typedef void (*show_pad_smaps_fn)	(struct seq_file *m, void *v);
 #ifdef CONFIG_64BIT
 #if PAGE_SIZE == SZ_4K
 DEFINE_STATIC_KEY_TRUE(pgsize_migration_enabled);
-
-#define is_pgsize_migration_enabled() 	(static_branch_likely(&pgsize_migration_enabled))
 #else /* PAGE_SIZE != SZ_4K */
 DEFINE_STATIC_KEY_FALSE(pgsize_migration_enabled);
-
-#define is_pgsize_migration_enabled() 	(static_branch_unlikely(&pgsize_migration_enabled))
 #endif /* PAGE_SIZE == SZ_4K */
 
 static ssize_t show_pgsize_migration_enabled(struct kobject *kobj,

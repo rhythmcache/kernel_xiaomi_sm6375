@@ -14,8 +14,24 @@
  */
 
 #include <linux/pgsize_migration_inline.h>
+#include <linux/jump_label.h>
 #include <linux/seq_file.h>
 #include <linux/mm.h>
+
+#ifdef CONFIG_64BIT
+#if PAGE_SIZE == SZ_4K
+DECLARE_STATIC_KEY_TRUE(pgsize_migration_enabled);
+#define is_pgsize_migration_enabled()	(static_branch_likely(&pgsize_migration_enabled))
+#else /* PAGE_SIZE != SZ_4K */
+DECLARE_STATIC_KEY_FALSE(pgsize_migration_enabled);
+#define is_pgsize_migration_enabled()	(static_branch_unlikely(&pgsize_migration_enabled))
+#endif /* PAGE_SIZE == SZ_4K */
+#else /* !CONFIG_64BIT */
+static inline bool is_pgsize_migration_enabled(void)
+{
+	return false;
+}
+#endif /* CONFIG_64BIT */
 
 #if PAGE_SIZE == SZ_4K && defined(CONFIG_64BIT)
 extern void vma_set_pad_pages(struct vm_area_struct *vma,
