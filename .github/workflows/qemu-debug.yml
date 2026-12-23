@@ -1,6 +1,9 @@
 name: Build QEMU virt debug Image
 
 on:
+  push:
+    branches:
+      - qemu-test
   workflow_dispatch:
     inputs:
       defconfig:
@@ -21,7 +24,7 @@ on:
 
 jobs:
   build:
-    name: QEMU virt (${{ inputs.defconfig }}, debug=${{ inputs.debug }}, kasan=${{ inputs.kasan }})
+    name: QEMU virt (${{ inputs.defconfig || 'vector_qemu_defconfig' }}, debug=${{ inputs.debug == true || github.event_name == 'push' }}, kasan=${{ inputs.kasan == true }})
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -47,6 +50,10 @@ jobs:
           llvm/bin/clang --version
 
       - name: Configure
+        env:
+          DEFCONFIG: ${{ inputs.defconfig || 'vector_qemu_defconfig' }}
+          DEBUG_OPTS: ${{ inputs.debug == true || github.event_name == 'push' }}
+          KASAN_OPTS: ${{ inputs.kasan == true }}
         run: |
           set -euo pipefail
           mkdir -p out-qemu/logs
@@ -54,15 +61,15 @@ jobs:
           export PATH="$GITHUB_WORKSPACE/llvm/bin:$PATH"
           ARGS=(O=out-qemu CC=clang LLVM=1 LLVM_IAS=1
                 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-)
-          make "${ARGS[@]}" "${{ inputs.defconfig }}" 2>&1 | tee out-qemu/logs/defconfig.log
+          make "${ARGS[@]}" "$DEFCONFIG" 2>&1 | tee out-qemu/logs/defconfig.log
 
           CONFIG_OPTS=()
-          if [ "${{ inputs.debug }}" = "true" ]; then
+          if [ "$DEBUG_OPTS" = "true" ]; then
             CONFIG_OPTS+=(-e DEBUG_KERNEL -e DEBUG_VM -e DEBUG_VM_MAPLE_TREE
                           -e DEBUG_LIST -e DEBUG_ATOMIC_SLEEP
                           -e SLUB_DEBUG -e SLUB_DEBUG_ON -e PROVE_LOCKING)
           fi
-          if [ "${{ inputs.kasan }}" = "true" ]; then
+          if [ "$KASAN_OPTS" = "true" ]; then
             CONFIG_OPTS+=(-e KASAN -e KASAN_GENERIC -e KASAN_OUTLINE)
           fi
           if [ "${#CONFIG_OPTS[@]}" -gt 0 ]; then
@@ -81,13 +88,13 @@ jobs:
             for opt in LTO_CLANG CFI_CLANG; do
               ! grep -q "^CONFIG_${opt}=y" out-qemu/.config || { echo "UNEXPECTED: $opt"; exit 1; }
             done
-            if [ "${{ inputs.debug }}" = "true" ]; then
+            if [ "$DEBUG_OPTS" = "true" ]; then
               for opt in DEBUG_VM DEBUG_VM_MAPLE_TREE DEBUG_LIST DEBUG_ATOMIC_SLEEP \
                 SLUB_DEBUG SLUB_DEBUG_ON PROVE_LOCKING; do
                 grep -q "^CONFIG_${opt}=y" out-qemu/.config || { echo "DROPPED: $opt"; exit 1; }
               done
             fi
-            if [ "${{ inputs.kasan }}" = "true" ]; then
+            if [ "$KASAN_OPTS" = "true" ]; then
               for opt in KASAN KASAN_GENERIC KASAN_OUTLINE; do
                 grep -q "^CONFIG_${opt}=y" out-qemu/.config || { echo "DROPPED: $opt"; exit 1; }
               done
