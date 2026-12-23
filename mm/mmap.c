@@ -521,20 +521,18 @@ static void __vma_link_vmi(struct mm_struct *mm, struct vma_iterator *vmi,
 {
 	struct address_space *mapping = NULL;
 
-	if (vma->vm_file) {
-		mapping = vma->vm_file->f_mapping;
-		i_mmap_lock_write(mapping);
-	}
-
 	vma_start_write(vma);
 	vma_iter_store(vmi, vma);
 	__vma_link(mm, vma, prev);
 	if (!vma->vm_next)
 		mm->highest_vm_end = vm_end_gap(vma);
-	__vma_link_file(vma);
 
-	if (mapping)
+	if (vma->vm_file) {
+		mapping = vma->vm_file->f_mapping;
+		i_mmap_lock_write(mapping);
+		__vma_link_file(vma);
 		i_mmap_unlock_write(mapping);
+	}
 
 	mm->map_count++;
 	validate_mm(mm);
