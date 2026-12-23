@@ -1052,6 +1052,196 @@ static void uffd_move_unlock(struct vm_area_struct *dst_vma,
 }
 #endif
 
+#ifdef CONFIG_SWAP
+/*
+ * Move a non-present src PTE to dst_pte. Adapted from mainline
+ * (linux-6.12.y) move_swap_pte(), including Barry Song's swapcache
+ * fix (c50f8e6053b0) and Kairui Song's race fix (0ea148a79919):
+ * a swapped-out page may still sit in the swap cache, in
+ * which case its anon rmap (mapping + index) must follow the PTE
+ * to dst, otherwise a later swapin at dst faults in a page whose
+ * index still names src.
+ *
+ * Called with dst_pte/src_pte mapped but neither PT lock held;
+ * the (lockless) peek in move_pages() only dispatches here, and
+ * everything is revalidated under the PT locks. si (from
+ * get_swap_device()) is held only within one retry iteration,
+ * from classification to commit, and is always dropped before
+ * sleeping (lock_page()/migration_entry_wait()), since it pins
+ * an RCU read critical section. Returns 0 on success (PT locks
+ * dropped, PTEs still mapped for the caller to unmap) or a
+ * negative errno.
+ */
+static int move_swap_pte(struct mm_struct *mm, struct vm_area_struct *dst_vma,
+			 unsigned long dst_addr, unsigned long src_addr,
+			 pmd_t *src_pmd, pmd_t *dst_pmd,
+			 pte_t *dst_pte, pte_t *src_pte)
+{
+	spinlock_t *dst_ptl = pte_lockptr(mm, dst_pmd);
+	spinlock_t *src_ptl = pte_lockptr(mm, src_pmd);
+	struct swap_info_struct *si = NULL;
+	struct page *page = NULL;
+	bool page_locked = false;
+	swp_entry_t entry;
+	pte_t orig_dst_pte, orig_src_pte, moved_pte;
+	int err = 0;
+
+retry:
+	/* Snapshot under the PT locks; revalidated again at commit. */
+	uffd_double_pt_lock(dst_ptl, src_ptl);
+	orig_dst_pte = *dst_pte;
+	orig_src_pte = *src_pte;
+	uffd_double_pt_unlock(dst_ptl, src_ptl);
+
+	if (!pte_none(orig_dst_pte)) {
+		err = -EEXIST;
+		goto out;
+	}
+	if (pte_none(orig_src_pte)) {
+		err = -ENOENT;
+		goto out;
+	}
+	if (pte_present(orig_src_pte)) {
+		/* Swapped in under us; let the caller retry via the
+		 * present-page path. */
+		err = -EAGAIN;
+		goto out;
+	}
+
+	entry = pte_to_swp_entry(orig_src_pte);
+	if (is_migration_entry(entry)) {
+		if (si) {
+			put_swap_device(si);
+			si = NULL;
+		}
+		if (page_locked) {
+			unlock_page(page);
+			page_locked = false;
+		}
+		migration_entry_wait(mm, src_pmd, src_addr);
+		goto retry;
+	}
+	if (non_swap_entry(entry) || is_device_private_entry(entry) ||
+	    is_hwpoison_entry(entry)) {
+		err = -EFAULT;
+		goto out;
+	}
+	/* Test on the raw PTE: pte_to_swp_entry() strips the bit. */
+	if (!pte_swp_exclusive(orig_src_pte)) {
+		err = -EBUSY;
+		goto out;
+	}
+
+	si = get_swap_device(entry);
+	if (!si) {
+		/* Entry's device is being swapped off / is invalid. */
+		err = -EAGAIN;
+		goto out;
+	}
+
+	if (!page)
+		page = find_get_page(swap_address_space(entry),
+				     swp_offset(entry));
+
+	if (page && !page_locked) {
+		if (PageTransHuge(page)) {
+			/* Splitting a swapcache THP fails in
+			 * mainline too; not supported. */
+			err = -EBUSY;
+			goto out;
+		}
+		if (!trylock_page(page)) {
+			/* Drop the RCU section (si) before
+			 * sleeping on the page lock. The page
+			 * reference keeps it alive meanwhile. */
+			put_swap_device(si);
+			si = NULL;
+			lock_page(page);
+			page_locked = true;
+			goto retry;
+		}
+		page_locked = true;
+	}
+
+	if (page) {
+		/*
+		 * Locked: verify this is still the swapcache folio
+		 * for entry. A lockless lookup can return a folio
+		 * that has since been swapped in, freed and whose
+		 * entry was reused for a different folio, while the
+		 * src PTE happens to hold the same entry bits again.
+		 */
+		if (!PageSwapCache(page) ||
+		    page_private(page) != entry.val) {
+			err = -EAGAIN;
+			goto out;
+		}
+		if (PageKsm(page)) {
+			/* 5.4 page_move_anon_rmap() BUG_ONs on KSM;
+			 * an exclusive entry should never be KSM. */
+			err = -EBUSY;
+			goto out;
+		}
+		if (!PageAnon(page)) {
+			err = -EAGAIN;
+			goto out;
+		}
+	}
+
+	uffd_double_pt_lock(dst_ptl, src_ptl);
+	if (!pte_same(*src_pte, orig_src_pte) ||
+	    !pte_same(*dst_pte, orig_dst_pte)) {
+		uffd_double_pt_unlock(dst_ptl, src_ptl);
+		err = -EAGAIN;
+		goto out;
+	}
+
+	if (page) {
+		page_move_anon_rmap(page, dst_vma);
+		page->index = linear_page_index(dst_vma, dst_addr);
+	} else if (READ_ONCE(si->swap_map[swp_offset(entry)]) &
+		   SWAP_HAS_CACHE) {
+		/*
+		 * No folio was found above, but one was added to
+		 * the swap cache after that lookup (swapin +
+		 * swapout again on the same entry). Holding the
+		 * PT locks here is what makes this reliable: the
+		 * swapout path sets SWAP_HAS_CACHE (get_swap_page())
+		 * before installing this same swap PTE under the
+		 * PT lock, so we cannot miss it. Retry to pick the
+		 * folio up. (False positives are transient, e.g.
+		 * a swapin in flight; resolving them just costs a
+		 * retry.)
+		 */
+		uffd_double_pt_unlock(dst_ptl, src_ptl);
+		put_swap_device(si);
+		si = NULL;
+		goto retry;
+	}
+
+	moved_pte = ptep_get_and_clear(mm, src_addr, src_pte);
+	set_pte_at(mm, dst_addr, dst_pte, moved_pte);
+	uffd_double_pt_unlock(dst_ptl, src_ptl);
+	err = 0;
+out:
+	if (page_locked)
+		unlock_page(page);
+	if (page)
+		put_page(page);
+	if (si)
+		put_swap_device(si);
+	return err;
+}
+#else /* !CONFIG_SWAP */
+static int move_swap_pte(struct mm_struct *mm, struct vm_area_struct *dst_vma,
+			 unsigned long dst_addr, unsigned long src_addr,
+			 pmd_t *src_pmd, pmd_t *dst_pmd,
+			 pte_t *dst_pte, pte_t *src_pte)
+{
+	return -EBUSY;
+}
+#endif /* CONFIG_SWAP */
+
 ssize_t move_pages(struct userfaultfd_ctx *ctx, unsigned long dst_start,
 		   unsigned long src_start, unsigned long len, __u64 mode)
 {
@@ -1136,6 +1326,28 @@ ssize_t move_pages(struct userfaultfd_ctx *ctx, unsigned long dst_start,
 			goto out_unmap;
 		}
 
+		/*
+		 * Dispatch non-present src PTEs to move_swap_pte()
+		 * before taking the PT locks here; it revalidates
+		 * everything under the locks itself, and must do the
+		 * swapcache lookup/lock without them. This peek is
+		 * only a hint: a racing swapin/swapout between here
+		 * and the locked checks below surfaces as -EAGAIN
+		 * from move_swap_pte() or the !pte_present fallback.
+		 */
+		orig_src_pte = *src_pte;
+		if (!pte_none(orig_src_pte) && !pte_present(orig_src_pte)) {
+			err = move_swap_pte(mm, dst_vma, dst_addr, src_addr,
+					    src_pmd, dst_pmd, dst_pte, src_pte);
+			if (!err)
+				copied = true;
+			else if (err == -ENOENT &&
+				 (mode & UFFDIO_MOVE_MODE_ALLOW_SRC_HOLES))
+				/* src was zapped between peek and snapshot */
+				copied = true;
+			goto out_unmap;
+		}
+
 		dst_ptl = pte_lockptr(mm, dst_pmd);
 		src_ptl = pte_lockptr(mm, src_pmd);
 		uffd_double_pt_lock(dst_ptl, src_ptl);
@@ -1156,7 +1368,13 @@ ssize_t move_pages(struct userfaultfd_ctx *ctx, unsigned long dst_start,
 			goto out_unlock_pt;
 		}
 		if (!pte_present(orig_src_pte)) {
-			err = -EBUSY;
+			/*
+			 * Unreachable via the peek dispatch above unless
+			 * the PTE became a swap entry between the peek
+			 * and taking the PT locks. Retryable, unlike a
+			 * genuinely shared/exclusive-violating page.
+			 */
+			err = -EAGAIN;
 			goto out_unlock_pt;
 		}
 
