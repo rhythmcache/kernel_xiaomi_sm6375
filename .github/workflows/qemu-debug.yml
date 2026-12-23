@@ -224,7 +224,10 @@ jobs:
               fi
               ;;
             f2fs)
-              mount -t f2fs /dev/vdb /mnt/f2fs || RC=$?
+              F2FS_DEV=$(blkid -t TYPE=f2fs -o device | head -n1)
+              [ -n "$F2FS_DEV" ] || F2FS_DEV=/dev/vdb
+              echo "Using F2FS device: $F2FS_DEV"
+              mount -t f2fs "$F2FS_DEV" /mnt/f2fs || RC=$?
               if [ "$RC" -eq 0 ]; then
                 stress-ng --hdd 2 --hdd-bytes 128M --fallocate 2 --fsync 2 \
                   --dir 2 --rename 2 --symlink 2 --temp-path /mnt/f2fs \
@@ -233,7 +236,7 @@ jobs:
                 umount /mnt/f2fs || RC=$?
               fi
               if [ "$RC" -eq 0 ]; then
-                fsck.f2fs -f /dev/vdb || RC=$?
+                fsck.f2fs -f "$F2FS_DEV" || RC=$?
               fi
               ;;
             torture)
@@ -289,10 +292,10 @@ jobs:
           timeout -k 30s 60m qemu-system-aarch64 \
             -M virt -cpu cortex-a76 -smp 4 -m 2G -nographic -net none -no-reboot \
             -kernel artifacts/Image \
-            -drive if=none,file=rootfs.img,format=raw,id=hd0 \
-            -device virtio-blk-device,drive=hd0 \
             -drive if=none,file=f2fs.img,format=raw,id=hd1 \
             -device virtio-blk-device,drive=hd1 \
+            -drive if=none,file=rootfs.img,format=raw,id=hd0 \
+            -device virtio-blk-device,drive=hd0 \
             -append "earlycon=pl011,0x9000000 console=ttyAMA0 root=/dev/vda rw rootwait init=/init-stress.sh stress_suite=${{ matrix.suite }} panic=1" \
             2>&1 | tee "$LOG"
           QEMU_RC=$?
