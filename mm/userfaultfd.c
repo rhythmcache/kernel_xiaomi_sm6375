@@ -1283,45 +1283,48 @@ ssize_t move_pages(struct userfaultfd_ctx *ctx, unsigned long dst_start,
 		pte_t *dst_pte = NULL, *src_pte = NULL;
 		spinlock_t *dst_ptl, *src_ptl;
 		pte_t orig_dst_pte, orig_src_pte, moved_pte;
-		struct page *page;
+		pte_t src_page_pte = __pte(0);
+		struct page *src_page = NULL;
+		struct anon_vma *src_anon_vma = NULL;
 		bool copied = false;
 
+retry:
 		if (fatal_signal_pending(current)) {
 			err = -EINTR;
-			break;
+			goto out_unmap;
 		}
 
 		dst_pmd = mm_alloc_pmd(mm, dst_addr);
 		if (unlikely(!dst_pmd)) {
 			err = -ENOMEM;
-			break;
+			goto out_unmap;
 		}
 		if (unlikely(pmd_none(*dst_pmd)) && unlikely(__pte_alloc(mm, dst_pmd))) {
 			err = -ENOMEM;
-			break;
+			goto out_unmap;
 		}
 		if (unlikely(pmd_trans_huge(*dst_pmd) || !pmd_present(*dst_pmd))) {
 			err = -EEXIST;
-			break;
+			goto out_unmap;
 		}
 
 		src_pmd = move_find_pmd(mm, src_addr);
 		src_pmdval = src_pmd ? READ_ONCE(*src_pmd) : __pmd(0);
 		if (pmd_none(src_pmdval)) {
 			if (mode & UFFDIO_MOVE_MODE_ALLOW_SRC_HOLES) {
-				moved += PAGE_SIZE;
-				continue;
+				copied = true;
+				goto out_unmap;
 			}
 			err = -ENOENT;
-			break;
+			goto out_unmap;
 		}
 		if (unlikely(!pmd_present(src_pmdval))) {
 			err = -EAGAIN;
-			break;
+			goto out_unmap;
 		}
 		if (unlikely(pmd_trans_huge(src_pmdval))) {
 			err = -EBUSY;
-			break;
+			goto out_unmap;
 		}
 
 		dst_pte = pte_offset_map(dst_pmd, dst_addr);
@@ -1383,6 +1386,11 @@ ssize_t move_pages(struct userfaultfd_ctx *ctx, unsigned long dst_start,
 			goto out_unlock_pt;
 		}
 
+		if (src_page && unlikely(!pte_same(src_page_pte, orig_src_pte))) {
+			err = -EAGAIN;
+			goto out_unlock_pt;
+		}
+
 		if (is_zero_pfn(pte_pfn(orig_src_pte))) {
 			pte_t zero_pte;
 
@@ -1395,25 +1403,53 @@ ssize_t move_pages(struct userfaultfd_ctx *ctx, unsigned long dst_start,
 			goto out_unlock_pt;
 		}
 
-		page = vm_normal_page(src_vma, src_addr, orig_src_pte);
-		/* Pairs with the barrier in page_try_share_anon_rmap(). */
-		if (IS_ENABLED(CONFIG_HAVE_FAST_GUP))
-			smp_rmb();
-		if (!page || PageTransCompound(page) || !PageAnon(page) ||
-		    PageKsm(page) || !PageAnonExclusive(page) ||
-		    page_mapcount(page) != 1 || page_maybe_dma_pinned(page)) {
-			err = -EBUSY;
-			goto out_unlock_pt;
+		if (!src_page) {
+			struct page *page = vm_normal_page(src_vma, src_addr,
+							   orig_src_pte);
+
+			/* Pairs with the barrier in page_try_share_anon_rmap(). */
+			if (IS_ENABLED(CONFIG_HAVE_FAST_GUP))
+				smp_rmb();
+			if (!page || PageTransCompound(page) ||
+			    !PageAnon(page) || PageKsm(page) ||
+			    !PageAnonExclusive(page) ||
+			    page_mapcount(page) != 1 ||
+			    page_maybe_dma_pinned(page)) {
+				err = -EBUSY;
+				goto out_unlock_pt;
+			}
+			get_page(page);
+			src_page = page;
+			src_page_pte = orig_src_pte;
+			if (!trylock_page(src_page)) {
+				uffd_double_pt_unlock(dst_ptl, src_ptl);
+				pte_unmap(src_pte);
+				pte_unmap(dst_pte);
+				src_pte = dst_pte = NULL;
+				lock_page(src_page);
+				goto retry;
+			}
 		}
-		if (!trylock_page(page)) {
-			err = -EAGAIN;
-			goto out_unlock_pt;
-		}
-		if (!pte_same(orig_src_pte, *src_pte) ||
-		    !pte_same(orig_dst_pte, *dst_pte)) {
-			unlock_page(page);
-			err = -EAGAIN;
-			goto out_unlock_pt;
+
+		if (!src_anon_vma) {
+			/*
+			 * page_referenced() walks the anon_vma chain without
+			 * the page lock. Serialize against it with the
+			 * anon_vma write lock.
+			 */
+			src_anon_vma = page_get_anon_vma(src_page);
+			if (!src_anon_vma) {
+				err = -EAGAIN;
+				goto out_unlock_pt;
+			}
+			if (!anon_vma_trylock_write(src_anon_vma)) {
+				uffd_double_pt_unlock(dst_ptl, src_ptl);
+				pte_unmap(src_pte);
+				pte_unmap(dst_pte);
+				src_pte = dst_pte = NULL;
+				anon_vma_lock_write(src_anon_vma);
+				goto retry;
+			}
 		}
 
 		/*
@@ -1428,23 +1464,29 @@ ssize_t move_pages(struct userfaultfd_ctx *ctx, unsigned long dst_start,
 		/* Paired with smp_mb__after_atomic() in try_grab_compound_head(). */
 		if (IS_ENABLED(CONFIG_HAVE_FAST_GUP))
 			smp_mb();
-		if (page_maybe_dma_pinned(page)) {
+		if (page_maybe_dma_pinned(src_page)) {
 			/* Page got pinned from under us: put the PTE back. */
 			set_pte_at(mm, src_addr, src_pte, moved_pte);
-			unlock_page(page);
 			err = -EBUSY;
 			goto out_unlock_pt;
 		}
-		page_move_anon_rmap(page, dst_vma);
-		page->index = linear_page_index(dst_vma, dst_addr);
+		page_move_anon_rmap(src_page, dst_vma);
+		src_page->index = linear_page_index(dst_vma, dst_addr);
 		set_pte_at(mm, dst_addr, dst_pte, moved_pte);
 		update_mmu_cache(dst_vma, dst_addr, dst_pte);
-		unlock_page(page);
 		copied = true;
 
 out_unlock_pt:
 		uffd_double_pt_unlock(dst_ptl, src_ptl);
 out_unmap:
+		if (src_anon_vma) {
+			anon_vma_unlock_write(src_anon_vma);
+			put_anon_vma(src_anon_vma);
+		}
+		if (src_page) {
+			unlock_page(src_page);
+			put_page(src_page);
+		}
 		if (src_pte)
 			pte_unmap(src_pte);
 		if (dst_pte)
