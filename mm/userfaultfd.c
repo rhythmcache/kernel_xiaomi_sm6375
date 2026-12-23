@@ -1299,7 +1299,7 @@ ssize_t move_pages(struct userfaultfd_ctx *ctx, unsigned long dst_start,
 			err = -ENOMEM;
 			break;
 		}
-		if (unlikely(pmd_trans_huge(*dst_pmd))) {
+		if (unlikely(pmd_trans_huge(*dst_pmd) || !pmd_present(*dst_pmd))) {
 			err = -EEXIST;
 			break;
 		}
