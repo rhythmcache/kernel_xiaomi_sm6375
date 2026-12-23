@@ -5391,6 +5391,76 @@ void __init ptlock_cache_init(void)
 	page_ptl_cachep = kmem_cache_create("page->ptl", sizeof(spinlock_t), 0,
 			SLAB_PANIC, NULL);
 }
+#endif
+
+static inline bool get_mmap_lock_carefully(struct mm_struct *mm,
+					   struct pt_regs *regs)
+{
+	if (likely(mmap_read_trylock(mm))) {
+		might_sleep();
+		if (regs && !user_mode(regs) &&
+		    !search_exception_tables(regs->pc)) {
+			mmap_read_unlock(mm);
+			return false;
+		}
+		return true;
+	}
+
+	if (regs && !user_mode(regs) && !search_exception_tables(regs->pc))
+		return false;
+
+	return !mmap_read_lock_killable(mm);
+}
+
+static inline bool upgrade_mmap_lock_carefully(struct mm_struct *mm,
+					       struct pt_regs *regs)
+{
+	mmap_read_unlock(mm);
+	if (regs && !user_mode(regs) && !search_exception_tables(regs->pc))
+		return false;
+
+	return !mmap_write_lock_killable(mm);
+}
+
+struct vm_area_struct *lock_mm_and_find_vma(struct mm_struct *mm,
+			unsigned long addr, struct pt_regs *regs)
+{
+	struct vm_area_struct *vma;
+
+	if (!get_mmap_lock_carefully(mm, regs))
+		return NULL;
+
+	vma = find_vma(mm, addr);
+	if (likely(vma && (vma->vm_start <= addr)))
+		return vma;
+
+	if (!vma || !(vma->vm_flags & VM_GROWSDOWN)) {
+		mmap_read_unlock(mm);
+		return NULL;
+	}
+
+	if (!upgrade_mmap_lock_carefully(mm, regs))
+		return NULL;
+
+	vma = find_vma(mm, addr);
+	if (!vma)
+		goto fail;
+	if (vma->vm_start <= addr)
+		goto success;
+	if (!(vma->vm_flags & VM_GROWSDOWN))
+		goto fail;
+
+	if (expand_stack_locked(vma, addr))
+		goto fail;
+
+success:
+	mmap_write_downgrade(mm);
+	return vma;
+
+fail:
+	mmap_write_unlock(mm);
+	return NULL;
+}
 
 bool ptlock_alloc(struct page *page)
 {
