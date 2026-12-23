@@ -229,7 +229,7 @@ jobs:
               echo "Using F2FS device: $F2FS_DEV"
               mount -t f2fs "$F2FS_DEV" /mnt/f2fs || RC=$?
               if [ "$RC" -eq 0 ]; then
-                stress-ng --hdd 2 --hdd-bytes 128M --fallocate 2 --fsync 2 \
+                stress-ng --hdd 2 --hdd-bytes 128M --hdd-opts fsync --fallocate 2 \
                   --dir 2 --rename 2 --symlink 2 --temp-path /mnt/f2fs \
                   --timeout 180s --metrics-brief || RC=$?
                 sync
