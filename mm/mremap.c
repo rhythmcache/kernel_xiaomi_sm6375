@@ -164,14 +164,23 @@ static void move_ptes(struct vm_area_struct *vma, pmd_t *old_pmd,
 		take_rmap_locks(vma);
 
 	/*
-	 * We don't have to worry about the ordering of src and dst
-	 * pte locks because exclusive mmap_sem prevents deadlock.
+	 * Order PT locks by pointer address to avoid ABBA deadlock against
+	 * concurrent UFFDIO_MOVE under per-VMA locks.
 	 */
-	old_pte = pte_offset_map_lock(mm, old_pmd, old_addr, &old_ptl);
+	old_pte = pte_offset_map(old_pmd, old_addr);
 	new_pte = pte_offset_map(new_pmd, new_addr);
+	old_ptl = pte_lockptr(mm, old_pmd);
 	new_ptl = pte_lockptr(mm, new_pmd);
-	if (new_ptl != old_ptl)
-		spin_lock_nested(new_ptl, SINGLE_DEPTH_NESTING);
+	if (old_ptl > new_ptl) {
+		spin_lock(new_ptl);
+		spin_lock_nested(old_ptl, SINGLE_DEPTH_NESTING);
+	} else {
+		spin_lock(old_ptl);
+		if (old_ptl != new_ptl)
+			spin_lock_nested(new_ptl, SINGLE_DEPTH_NESTING);
+		else
+			__acquire(new_ptl);
+	}
 	flush_tlb_batched_pending(vma->vm_mm);
 	arch_enter_lazy_mmu_mode();
 
@@ -202,8 +211,10 @@ static void move_ptes(struct vm_area_struct *vma, pmd_t *old_pmd,
 	arch_leave_lazy_mmu_mode();
 	if (force_flush)
 		flush_tlb_range(vma, old_end - len, old_end);
-	if (new_ptl != old_ptl)
+	if (old_ptl != new_ptl)
 		spin_unlock(new_ptl);
+	else
+		__release(new_ptl);
 	pte_unmap(new_pte - 1);
 	pte_unmap_unlock(old_pte - 1, old_ptl);
 	if (need_rmap_locks)
