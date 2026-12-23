@@ -1067,7 +1067,8 @@ static bool try_madvise_dontneed_free_vma_lock(struct mm_struct *mm,
 	 * drops mm->mmap_sem) and unsupported VMA flags (VM_LOCKED, VM_HUGETLB,
 	 * VM_PFNMAP).
 	 */
-	if (userfaultfd_armed(vma) || !can_madv_lru_vma(vma)) {
+	if (userfaultfd_armed(vma) || !can_madv_lru_vma(vma) ||
+	    (behavior == MADV_DONTNEED && is_pgsize_migration_enabled())) {
 		vma_end_read(vma);
 		return false;
 	}
