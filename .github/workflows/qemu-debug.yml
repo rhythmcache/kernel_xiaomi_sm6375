@@ -194,83 +194,85 @@ jobs:
           fi
 
           sudo tee rootfs/init-stress.sh >/dev/null <<'EOF'
-          #!/bin/sh
-          set -u
-          export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-          mount -t proc proc /proc || true
-          mount -t sysfs sysfs /sys || true
-          mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
-          mkdir -p /dev/pts /tmp /run /mnt/f2fs
-          mount -t tmpfs tmpfs /tmp || true
-          mount -t tmpfs tmpfs /run || true
+#!/bin/sh
+set -u
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+mount -t proc proc /proc || true
+mount -t sysfs sysfs /sys || true
+mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
+mkdir -p /dev/pts /tmp /run /mnt/f2fs
+mount -t tmpfs tmpfs /tmp || true
+mount -t tmpfs tmpfs /run || true
 
-          SUITE=""
-          for arg in $(cat /proc/cmdline); do
-            case "$arg" in
-              stress_suite=*) SUITE="${arg#stress_suite=}" ;;
-            esac
-          done
+SUITE=""
+for arg in $(cat /proc/cmdline); do
+  case "$arg" in
+    stress_suite=*) SUITE="${arg#stress_suite=}" ;;
+  esac
+done
 
-          echo "=== STRESS_START suite=$SUITE ==="
-          RC=0
-          case "$SUITE" in
-            mm)
-              stress-ng --vm 2 --vm-bytes 256M --mmap 2 --mmap-bytes 128M \
-                --mremap 2 --brk 2 --fault 2 --userfaultfd 2 \
-                --timeout 180s --metrics-brief || RC=$?
-              if [ "$RC" -eq 0 ]; then
-                stress-ng --fork 4 --vfork 2 --exec 2 \
-                  --timeout 60s --metrics-brief || RC=$?
-              fi
-              ;;
-            f2fs)
-              mount -t f2fs /dev/vdb /mnt/f2fs || RC=$?
-              if [ "$RC" -eq 0 ]; then
-                stress-ng --hdd 2 --hdd-bytes 128M --fallocate 2 --fsync 2 \
-                  --dir 2 --rename 2 --symlink 2 --temp-path /mnt/f2fs \
-                  --timeout 180s --metrics-brief || RC=$?
-                sync
-                umount /mnt/f2fs || RC=$?
-              fi
-              if [ "$RC" -eq 0 ]; then
-                fsck.f2fs -f /dev/vdb || RC=$?
-              fi
-              ;;
-            torture)
-              if [ -f /lib/modules/torture.ko ]; then
-                insmod /lib/modules/torture.ko || RC=$?
-              fi
-              if [ "$RC" -eq 0 ] && [ -f /lib/modules/rcutorture.ko ]; then
-                insmod /lib/modules/rcutorture.ko torture_type=rcu nreaders=4 stat_interval=15 || RC=$?
-                sleep 90
-                rmmod rcutorture || RC=$?
-              fi
-              if [ "$RC" -eq 0 ] && [ -f /lib/modules/locktorture.ko ]; then
-                insmod /lib/modules/locktorture.ko torture_type=spin_lock nwriters_stress=4 stat_interval=15 || RC=$?
-                sleep 90
-                rmmod locktorture || RC=$?
-              fi
-              if [ "$RC" -eq 0 ] && [ -f /lib/modules/locktorture.ko ]; then
-                insmod /lib/modules/locktorture.ko torture_type=rwsem_lock nwriters_stress=4 nreaders_stress=4 stat_interval=15 || RC=$?
-                sleep 90
-                rmmod locktorture || RC=$?
-              fi
-              if [ "$RC" -eq 0 ]; then
-                stress-ng --pthread 4 --futex 2 --schedmix 2 --timer 2 \
-                  --timeout 120s --metrics-brief || RC=$?
-              fi
-              ;;
-            *)
-              echo "Unknown stress_suite: $SUITE"
-              RC=2
-              ;;
-          esac
+echo "=== STRESS_START suite=$SUITE ==="
+RC=0
+case "$SUITE" in
+  mm)
+    stress-ng --vm 2 --vm-bytes 256M --mmap 2 --mmap-bytes 128M \
+      --mremap 2 --brk 2 --fault 2 --userfaultfd 2 \
+      --timeout 180s --metrics-brief || RC=$?
+    if [ "$RC" -eq 0 ]; then
+      stress-ng --fork 4 --vfork 2 --exec 2 \
+        --timeout 60s --metrics-brief || RC=$?
+    fi
+    ;;
+  f2fs)
+    mount -t f2fs /dev/vdb /mnt/f2fs || RC=$?
+    if [ "$RC" -eq 0 ]; then
+      stress-ng --hdd 2 --hdd-bytes 128M --fallocate 2 --fsync 2 \
+        --dir 2 --rename 2 --symlink 2 --temp-path /mnt/f2fs \
+        --timeout 180s --metrics-brief || RC=$?
+      sync
+      umount /mnt/f2fs || RC=$?
+    fi
+    if [ "$RC" -eq 0 ]; then
+      fsck.f2fs -f /dev/vdb || RC=$?
+    fi
+    ;;
+  torture)
+    if [ -f /lib/modules/torture.ko ]; then
+      insmod /lib/modules/torture.ko || RC=$?
+    fi
+    if [ "$RC" -eq 0 ] && [ -f /lib/modules/rcutorture.ko ]; then
+      insmod /lib/modules/rcutorture.ko torture_type=rcu nreaders=4 stat_interval=15 || RC=$?
+      sleep 90
+      rmmod rcutorture || RC=$?
+    fi
+    if [ "$RC" -eq 0 ] && [ -f /lib/modules/locktorture.ko ]; then
+      insmod /lib/modules/locktorture.ko torture_type=spin_lock nwriters_stress=4 stat_interval=15 || RC=$?
+      sleep 90
+      rmmod locktorture || RC=$?
+    fi
+    if [ "$RC" -eq 0 ] && [ -f /lib/modules/locktorture.ko ]; then
+      insmod /lib/modules/locktorture.ko torture_type=rwsem_lock nwriters_stress=4 nreaders_stress=4 stat_interval=15 || RC=$?
+      sleep 90
+      rmmod locktorture || RC=$?
+    fi
+    if [ "$RC" -eq 0 ]; then
+      stress-ng --pthread 4 --futex 2 --schedmix 2 --timer 2 \
+        --timeout 120s --metrics-brief || RC=$?
+    fi
+    ;;
+  *)
+    echo "Unknown stress_suite: $SUITE"
+    RC=2
+    ;;
+esac
 
-          sync
-          echo "STRESS_DONE=$RC"
-          poweroff -f
-          EOF
+sync
+echo "STRESS_DONE=$RC"
+poweroff -f
+EOF
           sudo chmod +x rootfs/init-stress.sh
+          test -x rootfs/bin/sh
+          head -n 1 rootfs/init-stress.sh | grep -q '^#!/bin/sh$'
 
           sudo mke2fs -t ext4 -d rootfs -m 0 rootfs.img 512M
           sudo chown "$(id -u):$(id -g)" rootfs.img
@@ -285,13 +287,13 @@ jobs:
           LOG="serial-${{ matrix.suite }}.log"
           set +e
           timeout -k 30s 60m qemu-system-aarch64 \
-            -M virt -cpu cortex-a76 -smp 4 -m 2G -nographic -net none \
+            -M virt -cpu cortex-a76 -smp 4 -m 2G -nographic -net none -no-reboot \
             -kernel artifacts/Image \
             -drive if=none,file=rootfs.img,format=raw,id=hd0 \
             -device virtio-blk-device,drive=hd0 \
             -drive if=none,file=f2fs.img,format=raw,id=hd1 \
             -device virtio-blk-device,drive=hd1 \
-            -append "earlycon=pl011,0x9000000 console=ttyAMA0 root=/dev/vda rw rootwait init=/init-stress.sh stress_suite=${{ matrix.suite }}" \
+            -append "earlycon=pl011,0x9000000 console=ttyAMA0 root=/dev/vda rw rootwait init=/init-stress.sh stress_suite=${{ matrix.suite }} panic=1" \
             2>&1 | tee "$LOG"
           QEMU_RC=$?
           set -e
