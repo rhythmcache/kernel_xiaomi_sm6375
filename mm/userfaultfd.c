@@ -1411,14 +1411,14 @@ ssize_t move_pages(struct userfaultfd_ctx *ctx, unsigned long dst_start,
 		}
 
 		/*
-		 * Clear the source PTE without flushing yet, so we can
-		 * restore it if the page got pinned concurrently (a
-		 * GUP-fast pin that raced our checks above will have
-		 * elevated the refcount by the FOLL_PIN bias; a pin
-		 * attempted after the clear fails on the missing PTE).
-		 * The TLB flush is deferred until the move is committed.
+		 * Clear and flush the source PTE before checking for a
+		 * concurrent GUP-fast pin, so we can restore it if pinned
+		 * (a pin attempted after the clear fails on the missing PTE;
+		 * flushing here ensures no stale TLB entry remains before
+		 * the page can appear at dst).
 		 */
 		moved_pte = ptep_get_and_clear(mm, src_addr, src_pte);
+		flush_tlb_page(src_vma, src_addr);
 		/* Paired with smp_mb__after_atomic() in try_grab_compound_head(). */
 		if (IS_ENABLED(CONFIG_HAVE_FAST_GUP))
 			smp_mb();
@@ -1432,7 +1432,6 @@ ssize_t move_pages(struct userfaultfd_ctx *ctx, unsigned long dst_start,
 		page_move_anon_rmap(page, dst_vma);
 		page->index = linear_page_index(dst_vma, dst_addr);
 		set_pte_at(mm, dst_addr, dst_pte, moved_pte);
-		flush_tlb_page(src_vma, src_addr);
 		update_mmu_cache(dst_vma, dst_addr, dst_pte);
 		unlock_page(page);
 		copied = true;
