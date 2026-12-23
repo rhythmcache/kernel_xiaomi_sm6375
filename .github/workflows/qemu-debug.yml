@@ -3,7 +3,13 @@ name: Build QEMU virt debug Image
 on:
   push:
     branches:
-      - qemu-test
+      - main
+    paths-ignore:
+      - '**.md'
+      - '**.rst'
+      - 'Documentation/**'
+      - '.gitignore'
+      - 'LICENSE'
   workflow_dispatch:
     inputs:
       defconfig:
@@ -19,12 +25,12 @@ on:
       kasan:
         description: 'Enable Stage 4 KASAN options'
         required: false
-        default: false
+        default: true
         type: boolean
 
 jobs:
   build:
-    name: QEMU virt (${{ inputs.defconfig || 'vector_qemu_defconfig' }}, debug=${{ inputs.debug == true || github.event_name == 'push' }}, kasan=${{ inputs.kasan == true }})
+    name: QEMU virt (${{ inputs.defconfig || 'vector_qemu_defconfig' }}, debug=${{ inputs.debug == true || github.event_name == 'push' }}, kasan=${{ inputs.kasan == true || github.event_name == 'push' }})
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -53,7 +59,7 @@ jobs:
         env:
           DEFCONFIG: ${{ inputs.defconfig || 'vector_qemu_defconfig' }}
           DEBUG_OPTS: ${{ inputs.debug == true || github.event_name == 'push' }}
-          KASAN_OPTS: ${{ inputs.kasan == true }}
+          KASAN_OPTS: ${{ inputs.kasan == true || github.event_name == 'push' }}
         run: |
           set -euo pipefail
           mkdir -p out-qemu/logs
