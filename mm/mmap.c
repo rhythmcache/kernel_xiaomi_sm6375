@@ -3065,6 +3065,7 @@ SYSCALL_DEFINE5(remap_file_pages, unsigned long, start, unsigned long, size,
 			 */
 			vma_adjust_trans_huge(tmp, start, start + size, 0);
 
+			vma_start_write(tmp);
 			munlock_vma_pages_range(tmp,
 					max(tmp->vm_start, start),
 					min(tmp->vm_end, start + size));
