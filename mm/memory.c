@@ -77,6 +77,7 @@
 #include <linux/numa.h>
 #include <linux/mm_inline.h>
 #include <linux/mmzone.h>
+#include <linux/extable.h>
 
 #include <trace/events/kmem.h>
 
