@@ -927,7 +927,7 @@ static pmd_t *move_find_pmd(struct mm_struct *mm, unsigned long address)
 		return NULL;
 
 	pmd = pmd_offset(pud, address);
-	if (!pmd_present(*pmd))
+	if (pmd_none(*pmd))
 		return NULL;
 
 	return pmd;
@@ -1315,6 +1315,10 @@ ssize_t move_pages(struct userfaultfd_ctx *ctx, unsigned long dst_start,
 		}
 		if (unlikely(pmd_trans_huge(*src_pmd))) {
 			err = -EBUSY;
+			break;
+		}
+		if (unlikely(!pmd_present(*src_pmd))) {
+			err = -EAGAIN;
 			break;
 		}
 
