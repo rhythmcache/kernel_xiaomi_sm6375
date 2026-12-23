@@ -284,14 +284,14 @@ jobs:
           set -o pipefail
           LOG="serial-${{ matrix.suite }}.log"
           set +e
-          timeout -k 30s 45m qemu-system-aarch64 \
-            -M virt -cpu cortex-a57 -smp 4 -m 2G -nographic -net none \
+          timeout -k 30s 60m qemu-system-aarch64 \
+            -M virt -cpu cortex-a76 -smp 4 -m 2G -nographic -net none \
             -kernel artifacts/Image \
             -drive if=none,file=rootfs.img,format=raw,id=hd0 \
             -device virtio-blk-device,drive=hd0 \
             -drive if=none,file=f2fs.img,format=raw,id=hd1 \
             -device virtio-blk-device,drive=hd1 \
-            -append "console=ttyAMA0 root=/dev/vda rw rootwait init=/init-stress.sh stress_suite=${{ matrix.suite }}" \
+            -append "earlycon=pl011,0x9000000 console=ttyAMA0 root=/dev/vda rw rootwait init=/init-stress.sh stress_suite=${{ matrix.suite }}" \
             2>&1 | tee "$LOG"
           QEMU_RC=$?
           set -e
