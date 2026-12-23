@@ -1393,9 +1393,9 @@ ssize_t move_pages(struct userfaultfd_ctx *ctx, unsigned long dst_start,
 		/* Pairs with the barrier in page_try_share_anon_rmap(). */
 		if (IS_ENABLED(CONFIG_HAVE_FAST_GUP))
 			smp_rmb();
-		if (!page || !PageAnon(page) || PageKsm(page) ||
-		    !PageAnonExclusive(page) || page_mapcount(page) != 1 ||
-		    page_maybe_dma_pinned(page)) {
+		if (!page || PageTransCompound(page) || !PageAnon(page) ||
+		    PageKsm(page) || !PageAnonExclusive(page) ||
+		    page_mapcount(page) != 1 || page_maybe_dma_pinned(page)) {
 			err = -EBUSY;
 			goto out_unlock_pt;
 		}
