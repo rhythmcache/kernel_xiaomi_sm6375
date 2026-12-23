@@ -173,7 +173,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            qemu-system-arm qemu-user-static f2fs-tools e2fsprogs curl ca-certificates
+            qemu-system-arm qemu-user-binfmt f2fs-tools e2fsprogs curl ca-certificates
 
       - name: Create rootfs and f2fs disk images
         run: |
@@ -185,10 +185,9 @@ jobs:
 
           mkdir -p rootfs/lib/modules rootfs/mnt/f2fs
           sudo tar -xzf minirootfs.tar.gz -C rootfs
-          sudo cp /usr/bin/qemu-aarch64-static rootfs/usr/bin/
           sudo cp /etc/resolv.conf rootfs/etc/resolv.conf
           sudo chroot rootfs /bin/sh -c "apk add --no-cache stress-ng f2fs-tools e2fsprogs util-linux"
-          sudo rm -f rootfs/usr/bin/qemu-aarch64-static rootfs/etc/resolv.conf
+          sudo rm -f rootfs/etc/resolv.conf
 
           if ls artifacts/modules/*.ko >/dev/null 2>&1; then
             sudo cp artifacts/modules/*.ko rootfs/lib/modules/
