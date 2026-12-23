@@ -284,7 +284,7 @@ jobs:
           LOG="serial-${{ matrix.suite }}.log"
           set +e
           timeout -k 30s 45m qemu-system-aarch64 \
-            -M virt -cpu cortex-a57 -smp 4 -m 2G -nographic \
+            -M virt -cpu cortex-a57 -smp 4 -m 2G -nographic -net none \
             -kernel artifacts/Image \
             -drive if=none,file=rootfs.img,format=raw,id=hd0 \
             -device virtio-blk-device,drive=hd0 \
