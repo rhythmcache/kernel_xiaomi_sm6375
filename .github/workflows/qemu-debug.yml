@@ -273,6 +273,7 @@ jobs:
           sudo chmod +x rootfs/init-stress.sh
 
           sudo mke2fs -t ext4 -d rootfs -m 0 rootfs.img 512M
+          sudo chown "$(id -u):$(id -g)" rootfs.img
           truncate -s 512M f2fs.img
           mkfs.f2fs -f f2fs.img
           ls -lh rootfs.img f2fs.img
