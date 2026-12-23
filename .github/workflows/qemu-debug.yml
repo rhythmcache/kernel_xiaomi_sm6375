@@ -73,7 +73,11 @@ jobs:
           if [ "$DEBUG_OPTS" = "true" ]; then
             CONFIG_OPTS+=(-e DEBUG_KERNEL -e DEBUG_VM -e DEBUG_VM_MAPLE_TREE
                           -e DEBUG_LIST -e DEBUG_ATOMIC_SLEEP
-                          -e SLUB_DEBUG -e SLUB_DEBUG_ON -e PROVE_LOCKING)
+                          -e SLUB_DEBUG -e SLUB_DEBUG_ON -e PROVE_LOCKING
+                          -e DETECT_HUNG_TASK
+                          -e F2FS_FS -e F2FS_FS_XATTR -e F2FS_FS_POSIX_ACL
+                          -e F2FS_FS_COMPRESSION
+                          -m RCU_TORTURE_TEST -m LOCK_TORTURE_TEST)
           fi
           if [ "$KASAN_OPTS" = "true" ]; then
             CONFIG_OPTS+=(-e KASAN -e KASAN_GENERIC -e KASAN_OUTLINE)
@@ -96,8 +100,11 @@ jobs:
             done
             if [ "$DEBUG_OPTS" = "true" ]; then
               for opt in DEBUG_VM DEBUG_VM_MAPLE_TREE DEBUG_LIST DEBUG_ATOMIC_SLEEP \
-                SLUB_DEBUG SLUB_DEBUG_ON PROVE_LOCKING; do
+                SLUB_DEBUG SLUB_DEBUG_ON PROVE_LOCKING DETECT_HUNG_TASK F2FS_FS; do
                 grep -q "^CONFIG_${opt}=y" out-qemu/.config || { echo "DROPPED: $opt"; exit 1; }
+              done
+              for opt in RCU_TORTURE_TEST LOCK_TORTURE_TEST; do
+                grep -q "^CONFIG_${opt}=m" out-qemu/.config || { echo "DROPPED: $opt"; exit 1; }
               done
             fi
             if [ "$KASAN_OPTS" = "true" ]; then
@@ -111,29 +118,207 @@ jobs:
           make "${ARGS[@]}" savedefconfig 2>&1 | tee out-qemu/logs/savedefconfig.log
           cp out-qemu/defconfig out-qemu/logs/defconfig.saved
 
-      - name: Build Image
+      - name: Build Image and modules
         run: |
           set -o pipefail
           export ARCH=arm64 SUBARCH=arm64
           export PATH="$GITHUB_WORKSPACE/llvm/bin:$PATH"
           make -j4 O=out-qemu CC=clang LLVM=1 LLVM_IAS=1 \
             CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
-            Image 2>&1 | tee out-qemu/logs/build.log
+            Image modules 2>&1 | tee out-qemu/logs/build.log
 
       - name: Verify and collect artifacts
         if: always()
         run: |
-          mkdir -p artifacts
+          mkdir -p artifacts/modules
           cp -r out-qemu/logs/* artifacts/ 2>/dev/null || true
           if [ -f out-qemu/arch/arm64/boot/Image ]; then
             cp out-qemu/arch/arm64/boot/Image artifacts/Image
             ls -lh artifacts/Image
           fi
+          find out-qemu -name '*.ko' -exec cp {} artifacts/modules/ \; || true
+          ls -lh artifacts/modules/
 
       - name: Upload build outputs
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: qemu-debug-outputs
-          path: artifacts/*
+          path: artifacts/**
+          if-no-files-found: warn
+
+  stress-test:
+    name: QEMU stress (${{ matrix.suite }})
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [mm, f2fs, torture]
+
+    steps:
+      - name: Download kernel artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: qemu-debug-outputs
+          path: artifacts
+
+      - name: Verify Image exists
+        run: |
+          test -s artifacts/Image
+          ls -lh artifacts/Image artifacts/modules/
+
+      - name: Install QEMU and disk tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-system-arm qemu-user-static f2fs-tools e2fsprogs curl ca-certificates
+
+      - name: Create rootfs and f2fs disk images
+        run: |
+          set -euo pipefail
+          BASE_URL="https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/aarch64"
+          TARBALL=$(curl -fsSL "$BASE_URL/latest-releases.yaml" | grep -m1 'alpine-minirootfs-.*-aarch64.tar.gz' | awk '{print $2}')
+          test -n "$TARBALL"
+          curl -fsSL "$BASE_URL/$TARBALL" -o minirootfs.tar.gz
+
+          mkdir -p rootfs/lib/modules rootfs/mnt/f2fs
+          sudo tar -xzf minirootfs.tar.gz -C rootfs
+          sudo cp /usr/bin/qemu-aarch64-static rootfs/usr/bin/
+          sudo cp /etc/resolv.conf rootfs/etc/resolv.conf
+          sudo chroot rootfs /bin/sh -c "apk add --no-cache stress-ng f2fs-tools e2fsprogs util-linux"
+          sudo rm -f rootfs/usr/bin/qemu-aarch64-static rootfs/etc/resolv.conf
+
+          if ls artifacts/modules/*.ko >/dev/null 2>&1; then
+            sudo cp artifacts/modules/*.ko rootfs/lib/modules/
+          fi
+
+          sudo tee rootfs/init-stress.sh >/dev/null <<'EOF'
+          #!/bin/sh
+          set -u
+          export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+          mount -t proc proc /proc || true
+          mount -t sysfs sysfs /sys || true
+          mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
+          mkdir -p /dev/pts /tmp /run /mnt/f2fs
+          mount -t tmpfs tmpfs /tmp || true
+          mount -t tmpfs tmpfs /run || true
+
+          SUITE=""
+          for arg in $(cat /proc/cmdline); do
+            case "$arg" in
+              stress_suite=*) SUITE="${arg#stress_suite=}" ;;
+            esac
+          done
+
+          echo "=== STRESS_START suite=$SUITE ==="
+          RC=0
+          case "$SUITE" in
+            mm)
+              stress-ng --vm 2 --vm-bytes 256M --mmap 2 --mmap-bytes 128M \
+                --mremap 2 --brk 2 --fault 2 --userfaultfd 2 \
+                --timeout 180s --metrics-brief || RC=$?
+              if [ "$RC" -eq 0 ]; then
+                stress-ng --fork 4 --vfork 2 --exec 2 \
+                  --timeout 60s --metrics-brief || RC=$?
+              fi
+              ;;
+            f2fs)
+              mount -t f2fs /dev/vdb /mnt/f2fs || RC=$?
+              if [ "$RC" -eq 0 ]; then
+                stress-ng --hdd 2 --hdd-bytes 128M --fallocate 2 --fsync 2 \
+                  --dir 2 --rename 2 --symlink 2 --temp-path /mnt/f2fs \
+                  --timeout 180s --metrics-brief || RC=$?
+                sync
+                umount /mnt/f2fs || RC=$?
+              fi
+              if [ "$RC" -eq 0 ]; then
+                fsck.f2fs -f /dev/vdb || RC=$?
+              fi
+              ;;
+            torture)
+              if [ -f /lib/modules/torture.ko ]; then
+                insmod /lib/modules/torture.ko || RC=$?
+              fi
+              if [ "$RC" -eq 0 ] && [ -f /lib/modules/rcutorture.ko ]; then
+                insmod /lib/modules/rcutorture.ko torture_type=rcu nreaders=4 stat_interval=15 || RC=$?
+                sleep 90
+                rmmod rcutorture || RC=$?
+              fi
+              if [ "$RC" -eq 0 ] && [ -f /lib/modules/locktorture.ko ]; then
+                insmod /lib/modules/locktorture.ko torture_type=spin_lock nwriters_stress=4 stat_interval=15 || RC=$?
+                sleep 90
+                rmmod locktorture || RC=$?
+              fi
+              if [ "$RC" -eq 0 ] && [ -f /lib/modules/locktorture.ko ]; then
+                insmod /lib/modules/locktorture.ko torture_type=rwsem_lock nwriters_stress=4 nreaders_stress=4 stat_interval=15 || RC=$?
+                sleep 90
+                rmmod locktorture || RC=$?
+              fi
+              if [ "$RC" -eq 0 ]; then
+                stress-ng --pthread 4 --futex 2 --schedmix 2 --timer 2 \
+                  --timeout 120s --metrics-brief || RC=$?
+              fi
+              ;;
+            *)
+              echo "Unknown stress_suite: $SUITE"
+              RC=2
+              ;;
+          esac
+
+          sync
+          echo "STRESS_DONE=$RC"
+          poweroff -f
+          EOF
+          sudo chmod +x rootfs/init-stress.sh
+
+          sudo mke2fs -t ext4 -d rootfs -m 0 rootfs.img 512M
+          truncate -s 512M f2fs.img
+          mkfs.f2fs -f f2fs.img
+          ls -lh rootfs.img f2fs.img
+
+      - name: Boot QEMU and run ${{ matrix.suite }} stress test
+        id: qemu
+        run: |
+          set -o pipefail
+          LOG="serial-${{ matrix.suite }}.log"
+          set +e
+          timeout -k 30s 45m qemu-system-aarch64 \
+            -M virt -cpu cortex-a57 -smp 4 -m 2G -nographic \
+            -kernel artifacts/Image \
+            -drive if=none,file=rootfs.img,format=raw,id=hd0 \
+            -device virtio-blk-device,drive=hd0 \
+            -drive if=none,file=f2fs.img,format=raw,id=hd1 \
+            -device virtio-blk-device,drive=hd1 \
+            -append "console=ttyAMA0 root=/dev/vda rw rootwait init=/init-stress.sh stress_suite=${{ matrix.suite }}" \
+            2>&1 | tee "$LOG"
+          QEMU_RC=$?
+          set -e
+
+          if [ "$QEMU_RC" -eq 124 ] || [ "$QEMU_RC" -eq 137 ]; then
+            echo "::error::QEMU timed out for suite ${{ matrix.suite }}"
+            exit 1
+          fi
+          if [ "$QEMU_RC" -ne 0 ]; then
+            echo "::error::QEMU exited with status $QEMU_RC"
+            exit "$QEMU_RC"
+          fi
+          if ! tr -d '\r' < "$LOG" | grep -q '^STRESS_DONE=0$'; then
+            echo "::error::Stress suite ${{ matrix.suite }} did not complete cleanly (missing STRESS_DONE=0)"
+            exit 1
+          fi
+
+          FAIL_PATTERN='kernel BUG at|Internal error: Oops|Oops - BUG|------------\[ cut here \]------------|WARNING: CPU:|BUG: KASAN:|BUG: KFENCE:|BUG: unable to handle|INFO: trying to register non-static key|possible recursive locking detected|possible circular locking dependency|inconsistent lock state|held lock freed|BUG: bad unlock balance|DEBUG_LOCKS_WARN_ON|INFO: task .* blocked for more than|Kernel panic - not syncing|Fixing recursive fault|self-detected stall'
+          if grep -nE "$FAIL_PATTERN" "$LOG"; then
+            echo "::error::Kernel error detected in serial log for suite ${{ matrix.suite }}"
+            exit 1
+          fi
+
+      - name: Upload serial log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-stress-serial-${{ matrix.suite }}
+          path: serial-${{ matrix.suite }}.log
           if-no-files-found: warn
