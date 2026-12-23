@@ -1279,6 +1279,7 @@ ssize_t move_pages(struct userfaultfd_ctx *ctx, unsigned long dst_start,
 	     src_addr < src_start + len;
 	     dst_addr += PAGE_SIZE, src_addr += PAGE_SIZE) {
 		pmd_t *dst_pmd, *src_pmd;
+		pmd_t src_pmdval;
 		pte_t *dst_pte = NULL, *src_pte = NULL;
 		spinlock_t *dst_ptl, *src_ptl;
 		pte_t orig_dst_pte, orig_src_pte, moved_pte;
@@ -1305,7 +1306,8 @@ ssize_t move_pages(struct userfaultfd_ctx *ctx, unsigned long dst_start,
 		}
 
 		src_pmd = move_find_pmd(mm, src_addr);
-		if (!src_pmd || pmd_none(*src_pmd)) {
+		src_pmdval = src_pmd ? READ_ONCE(*src_pmd) : __pmd(0);
+		if (pmd_none(src_pmdval)) {
 			if (mode & UFFDIO_MOVE_MODE_ALLOW_SRC_HOLES) {
 				moved += PAGE_SIZE;
 				continue;
@@ -1313,12 +1315,12 @@ ssize_t move_pages(struct userfaultfd_ctx *ctx, unsigned long dst_start,
 			err = -ENOENT;
 			break;
 		}
-		if (unlikely(pmd_trans_huge(*src_pmd))) {
-			err = -EBUSY;
+		if (unlikely(!pmd_present(src_pmdval))) {
+			err = -EAGAIN;
 			break;
 		}
-		if (unlikely(!pmd_present(*src_pmd))) {
-			err = -EAGAIN;
+		if (unlikely(pmd_trans_huge(src_pmdval))) {
+			err = -EBUSY;
 			break;
 		}
 
