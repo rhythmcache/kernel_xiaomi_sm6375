@@ -1116,7 +1116,8 @@ set_rcvbuf:
 				SK_PACING_NEEDED);
 		/* Pairs with READ_ONCE() from sk_getsockopt() */
 		WRITE_ONCE(sk->sk_max_pacing_rate, ulval);
-		sk->sk_pacing_rate = min(sk->sk_pacing_rate, ulval);
+		WRITE_ONCE(sk->sk_pacing_rate,
+			   min(READ_ONCE(sk->sk_pacing_rate), ulval));
 		break;
 		}
 	case SO_INCOMING_CPU:
@@ -3017,7 +3018,7 @@ void sock_init_data_uid(struct socket *sock, struct sock *sk, kuid_t uid)
 #endif
 
 	sk->sk_max_pacing_rate = ~0UL;
-	sk->sk_pacing_rate = ~0UL;
+	WRITE_ONCE(sk->sk_pacing_rate, ~0UL);
 	WRITE_ONCE(sk->sk_pacing_shift, 10);
 	sk->sk_incoming_cpu = -1;
 
