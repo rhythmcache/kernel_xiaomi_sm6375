@@ -1144,7 +1144,7 @@ retry:
 				     swp_offset(entry));
 
 	if (page && !page_locked) {
-		if (PageTransHuge(page)) {
+		if (PageTransCompound(page)) {
 			/* Splitting a swapcache THP fails in
 			 * mainline too; not supported. */
 			err = -EBUSY;
@@ -1182,10 +1182,6 @@ retry:
 			err = -EBUSY;
 			goto out;
 		}
-		if (!PageAnon(page)) {
-			err = -EAGAIN;
-			goto out;
-		}
 	}
 
 	uffd_double_pt_lock(dst_ptl, src_ptl);
@@ -1196,11 +1192,12 @@ retry:
 		goto out;
 	}
 
-	if (page) {
+	if (page && PageAnon(page)) {
 		page_move_anon_rmap(page, dst_vma);
 		page->index = linear_page_index(dst_vma, dst_addr);
-	} else if (READ_ONCE(si->swap_map[swp_offset(entry)]) &
-		   SWAP_HAS_CACHE) {
+	} else if (!page &&
+		   (READ_ONCE(si->swap_map[swp_offset(entry)]) &
+		    SWAP_HAS_CACHE)) {
 		/*
 		 * No folio was found above, but one was added to
 		 * the swap cache after that lookup (swapin +
@@ -1208,15 +1205,13 @@ retry:
 		 * PT locks here is what makes this reliable: the
 		 * swapout path sets SWAP_HAS_CACHE (get_swap_page())
 		 * before installing this same swap PTE under the
-		 * PT lock, so we cannot miss it. Retry to pick the
-		 * folio up. (False positives are transient, e.g.
-		 * a swapin in flight; resolving them just costs a
-		 * retry.)
+		 * PT lock, so we cannot miss it. Return -EAGAIN so
+		 * the caller retries without spinning here; out:
+		 * will release si.
 		 */
 		uffd_double_pt_unlock(dst_ptl, src_ptl);
-		put_swap_device(si);
-		si = NULL;
-		goto retry;
+		err = -EAGAIN;
+		goto out;
 	}
 
 	moved_pte = ptep_get_and_clear(mm, src_addr, src_pte);
