@@ -1242,6 +1242,7 @@ ssize_t move_pages(struct userfaultfd_ctx *ctx, unsigned long dst_start,
 {
 	struct mm_struct *mm = ctx->mm;
 	struct vm_area_struct *dst_vma, *src_vma;
+	struct mmu_notifier_range range;
 	unsigned long dst_addr, src_addr;
 	ssize_t moved = 0, err = -EINVAL;
 
@@ -1271,6 +1272,9 @@ ssize_t move_pages(struct userfaultfd_ctx *ctx, unsigned long dst_start,
 		goto out_unlock;
 
 	err = 0;
+	mmu_notifier_range_init(&range, MMU_NOTIFY_CLEAR, 0, src_vma, mm,
+				src_start, src_start + len);
+	mmu_notifier_invalidate_range_start(&range);
 	for (dst_addr = dst_start, src_addr = src_start;
 	     src_addr < src_start + len;
 	     dst_addr += PAGE_SIZE, src_addr += PAGE_SIZE) {
@@ -1450,6 +1454,7 @@ out_unmap:
 			err = -EFAULT;
 		break;
 	}
+	mmu_notifier_invalidate_range_end(&range);
 
 out_unlock:
 	up_read(&ctx->map_changing_lock);
