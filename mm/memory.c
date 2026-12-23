@@ -4332,8 +4332,13 @@ static inline vm_fault_t create_huge_pmd(struct vm_fault *vmf)
 {
 	if (vma_is_anonymous(vmf->vma))
 		return do_huge_pmd_anonymous_page(vmf);
-	if (vmf->vma->vm_ops->huge_fault)
+	if (vmf->vma->vm_ops->huge_fault) {
+		vm_fault_t ret = vmf_can_call_fault(vmf);
+
+		if (ret)
+			return ret;
 		return vmf->vma->vm_ops->huge_fault(vmf, PE_SIZE_PMD);
+	}
 	return VM_FAULT_FALLBACK;
 }
 
@@ -4342,8 +4347,13 @@ static inline vm_fault_t wp_huge_pmd(struct vm_fault *vmf, pmd_t orig_pmd)
 {
 	if (vma_is_anonymous(vmf->vma))
 		return do_huge_pmd_wp_page(vmf, orig_pmd);
-	if (vmf->vma->vm_ops->huge_fault)
+	if (vmf->vma->vm_ops->huge_fault) {
+		vm_fault_t ret = vmf_can_call_fault(vmf);
+
+		if (ret)
+			return ret;
 		return vmf->vma->vm_ops->huge_fault(vmf, PE_SIZE_PMD);
+	}
 
 	/* COW handled on pte level: split pmd */
 	VM_BUG_ON_VMA(vmf->vma->vm_flags & VM_SHARED, vmf->vma);
@@ -4358,8 +4368,13 @@ static vm_fault_t create_huge_pud(struct vm_fault *vmf)
 	/* No support for anonymous transparent PUD pages yet */
 	if (vma_is_anonymous(vmf->vma))
 		return VM_FAULT_FALLBACK;
-	if (vmf->vma->vm_ops->huge_fault)
+	if (vmf->vma->vm_ops->huge_fault) {
+		vm_fault_t ret = vmf_can_call_fault(vmf);
+
+		if (ret)
+			return ret;
 		return vmf->vma->vm_ops->huge_fault(vmf, PE_SIZE_PUD);
+	}
 #endif /* CONFIG_TRANSPARENT_HUGEPAGE */
 	return VM_FAULT_FALLBACK;
 }
