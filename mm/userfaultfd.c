@@ -1345,6 +1345,10 @@ retry:
 		 */
 		orig_src_pte = *src_pte;
 		if (!pte_none(orig_src_pte) && !pte_present(orig_src_pte)) {
+			if (src_page) {
+				err = -EAGAIN;
+				goto out_unmap;
+			}
 			err = move_swap_pte(mm, dst_vma, dst_addr, src_addr,
 					    src_pmd, dst_pmd, dst_pte, src_pte);
 			if (!err)
@@ -1407,14 +1411,7 @@ retry:
 			struct page *page = vm_normal_page(src_vma, src_addr,
 							   orig_src_pte);
 
-			/* Pairs with the barrier in page_try_share_anon_rmap(). */
-			if (IS_ENABLED(CONFIG_HAVE_FAST_GUP))
-				smp_rmb();
-			if (!page || PageTransCompound(page) ||
-			    !PageAnon(page) || PageKsm(page) ||
-			    !PageAnonExclusive(page) ||
-			    page_mapcount(page) != 1 ||
-			    page_maybe_dma_pinned(page)) {
+			if (!page) {
 				err = -EBUSY;
 				goto out_unlock_pt;
 			}
@@ -1429,6 +1426,17 @@ retry:
 				lock_page(src_page);
 				goto retry;
 			}
+		}
+
+		/* Pairs with the barrier in page_try_share_anon_rmap(). */
+		if (IS_ENABLED(CONFIG_HAVE_FAST_GUP))
+			smp_rmb();
+		if (PageTransCompound(src_page) || !PageAnon(src_page) ||
+		    PageKsm(src_page) || !PageAnonExclusive(src_page) ||
+		    page_mapcount(src_page) != 1 ||
+		    page_maybe_dma_pinned(src_page)) {
+			err = -EBUSY;
+			goto out_unlock_pt;
 		}
 
 		if (!src_anon_vma) {
