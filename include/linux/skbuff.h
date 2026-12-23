@@ -670,6 +670,7 @@ typedef unsigned char *sk_buff_data_t;
  *	@dst_pending_confirm: need to confirm neighbour
  *	@decrypted: Decrypted SKB
  *	@napi_id: id of the NAPI struct this skb came from
+ *	@alloc_cpu: CPU which did the skb allocation.
  *	@secmark: security marking
  *	@mark: Generic packet mark
  *	@vlan_proto: vlan encapsulation protocol
@@ -841,6 +842,8 @@ struct sk_buff {
 #ifdef CONFIG_NET_SCHED
 	__u16			tc_index;	/* traffic control index */
 #endif
+
+	u16			alloc_cpu;
 
 	union {
 		__wsum		csum;
@@ -2905,6 +2908,7 @@ void napi_consume_skb(struct sk_buff *skb, int budget);
 
 void __kfree_skb_flush(void);
 void __kfree_skb_defer(struct sk_buff *skb);
+void skb_attempt_defer_free(struct sk_buff *skb);
 
 /**
  * __dev_alloc_pages - allocate page for network Rx

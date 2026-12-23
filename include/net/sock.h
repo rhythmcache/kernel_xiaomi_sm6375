@@ -2618,6 +2618,13 @@ static inline void sk_eat_skb(struct sock *sk, struct sk_buff *skb)
 		skb_orphan(skb);
 		return;
 	}
+	if (likely(skb->destructor == sock_rfree)) {
+		sock_rfree(skb);
+		skb->destructor = NULL;
+		skb->sk = NULL;
+		skb_attempt_defer_free(skb);
+		return;
+	}
 	__kfree_skb(skb);
 }
 

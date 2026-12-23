@@ -4109,6 +4109,7 @@ int netdev_max_backlog __read_mostly = 1000;
 EXPORT_SYMBOL(netdev_max_backlog);
 
 int netdev_tstamp_prequeue __read_mostly = 1;
+unsigned int sysctl_skb_defer_max __read_mostly = 64;
 int netdev_budget __read_mostly = 300;
 /* Must be at least 2 jiffes to guarantee 1 jiffy timeout */
 unsigned int __read_mostly netdev_budget_usecs = 2 * USEC_PER_SEC / HZ;
@@ -4360,6 +4361,37 @@ static void rps_trigger_softirq(void *data)
 }
 
 #endif /* CONFIG_RPS */
+
+/* Called from hardirq (IPI) context */
+static void trigger_rx_softirq(void *data)
+{
+	struct softnet_data *sd = data;
+
+	__raise_softirq_irqoff(NET_RX_SOFTIRQ);
+	smp_store_release(&sd->defer_ipi_scheduled, 0);
+}
+
+static void skb_defer_free_flush(struct softnet_data *sd)
+{
+	struct sk_buff *skb, *next;
+
+	/* Paired with WRITE_ONCE() in skb_attempt_defer_free() */
+	if (!READ_ONCE(sd->defer_list))
+		return;
+
+	spin_lock_irq(&sd->defer_lock);
+	skb = sd->defer_list;
+	sd->defer_list = NULL;
+	sd->defer_count = 0;
+	spin_unlock_irq(&sd->defer_lock);
+
+	while (skb != NULL) {
+		next = skb->next;
+		prefetch(next);
+		napi_consume_skb(skb, 1);
+		skb = next;
+	}
+}
 
 /*
  * Check if this softnet_data structure is another cpu one
@@ -6504,6 +6536,7 @@ count:
 		if (work > 0)
 			__NET_ADD_STATS(dev_net(napi->dev),
 					LINUX_MIB_BUSYPOLLRXPACKETS, work);
+		skb_defer_free_flush(this_cpu_ptr(&softnet_data));
 		local_bh_enable();
 
 		if (!loop_end || loop_end(loop_end_arg, start_time))
@@ -6854,6 +6887,7 @@ static int napi_threaded_poll(void *data)
 			__napi_poll(napi, &repoll);
 			netpoll_poll_unlock(have);
 
+			skb_defer_free_flush(this_cpu_ptr(&softnet_data));
 			__kfree_skb_flush();
 			local_bh_enable();
 
@@ -6881,6 +6915,8 @@ static __latent_entropy void net_rx_action(struct softirq_action *h)
 
 	for (;;) {
 		struct napi_struct *n;
+
+		skb_defer_free_flush(sd);
 
 		if (list_empty(&list)) {
 			if (!sd_has_rps_ipi_waiting(sd) && list_empty(&repoll))
@@ -10781,6 +10817,10 @@ static int dev_cpu_dead(unsigned int oldcpu)
 		input_queue_head_incr(oldsd);
 	}
 
+	local_bh_disable();
+	skb_defer_free_flush(oldsd);
+	local_bh_enable();
+
 	return 0;
 }
 
@@ -11104,6 +11144,10 @@ static int __init net_dev_init(void)
 		sd->csd.info = sd;
 		sd->cpu = i;
 #endif
+		memset(&sd->defer_csd, 0, sizeof(sd->defer_csd));
+		sd->defer_csd.func = trigger_rx_softirq;
+		sd->defer_csd.info = sd;
+		spin_lock_init(&sd->defer_lock);
 
 		init_gro_hash(&sd->backlog);
 		sd->backlog.poll = process_backlog;
