@@ -1,0 +1,126 @@
+name: Build QEMU virt debug Image
+
+on:
+  workflow_dispatch:
+    inputs:
+      defconfig:
+        description: 'Starting defconfig under arch/arm64/configs'
+        required: true
+        default: 'vector_qemu_defconfig'
+        type: string
+      debug:
+        description: 'Enable Stage 3 debug options'
+        required: false
+        default: true
+        type: boolean
+      kasan:
+        description: 'Enable Stage 4 KASAN options'
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  build:
+    name: QEMU virt (${{ inputs.defconfig }}, debug=${{ inputs.debug }}, kasan=${{ inputs.kasan }})
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential flex \
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \
+            libssl-dev libelf-dev lz4 xz-utils python3
+
+      - name: Set up ClangBuiltLinux LLVM 22.1.7
+        run: |
+          mkdir -p llvm
+          curl -sSL https://cdn.kernel.org/pub/tools/llvm/files/llvm-22.1.7-x86_64.tar.xz \
+            | tar -xJ --strip-components=1 -C llvm
+          echo "$GITHUB_WORKSPACE/llvm/bin" >> "$GITHUB_PATH"
+          llvm/bin/clang --version
+
+      - name: Configure
+        run: |
+          set -euo pipefail
+          mkdir -p out-qemu/logs
+          export ARCH=arm64 SUBARCH=arm64
+          export PATH="$GITHUB_WORKSPACE/llvm/bin:$PATH"
+          ARGS=(O=out-qemu CC=clang LLVM=1 LLVM_IAS=1
+                CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-)
+          make "${ARGS[@]}" "${{ inputs.defconfig }}" 2>&1 | tee out-qemu/logs/defconfig.log
+
+          CONFIG_OPTS=()
+          if [ "${{ inputs.debug }}" = "true" ]; then
+            CONFIG_OPTS+=(-e DEBUG_KERNEL -e DEBUG_VM -e DEBUG_VM_MAPLE_TREE
+                          -e DEBUG_LIST -e DEBUG_ATOMIC_SLEEP
+                          -e SLUB_DEBUG -e SLUB_DEBUG_ON -e PROVE_LOCKING)
+          fi
+          if [ "${{ inputs.kasan }}" = "true" ]; then
+            CONFIG_OPTS+=(-e KASAN -e KASAN_GENERIC -e KASAN_OUTLINE)
+          fi
+          if [ "${#CONFIG_OPTS[@]}" -gt 0 ]; then
+            ./scripts/config --file out-qemu/.config "${CONFIG_OPTS[@]}"
+          fi
+
+          make "${ARGS[@]}" olddefconfig 2>&1 | tee out-qemu/logs/olddefconfig.log
+
+          # Verify required options actually survived olddefconfig.
+          {
+            for opt in SERIAL_AMBA_PL011 SERIAL_AMBA_PL011_CONSOLE BLK_DEV_INITRD \
+              DEVTMPFS VIRTIO_MMIO VIRTIO_BLK MEMCG USERFAULTFD BPF_SYSCALL \
+              DMABUF_HEAPS DMABUF_HEAPS_SYSTEM LRU_GEN LRU_GEN_ENABLED PER_VMA_LOCK; do
+              grep -q "^CONFIG_${opt}=y" out-qemu/.config || { echo "DROPPED: $opt"; exit 1; }
+            done
+            for opt in LTO_CLANG CFI_CLANG; do
+              ! grep -q "^CONFIG_${opt}=y" out-qemu/.config || { echo "UNEXPECTED: $opt"; exit 1; }
+            done
+            if [ "${{ inputs.debug }}" = "true" ]; then
+              for opt in DEBUG_VM DEBUG_VM_MAPLE_TREE DEBUG_LIST DEBUG_ATOMIC_SLEEP \
+                SLUB_DEBUG SLUB_DEBUG_ON PROVE_LOCKING; do
+                grep -q "^CONFIG_${opt}=y" out-qemu/.config || { echo "DROPPED: $opt"; exit 1; }
+              done
+            fi
+            if [ "${{ inputs.kasan }}" = "true" ]; then
+              for opt in KASAN KASAN_GENERIC KASAN_OUTLINE; do
+                grep -q "^CONFIG_${opt}=y" out-qemu/.config || { echo "DROPPED: $opt"; exit 1; }
+              done
+            fi
+          } 2>&1 | tee out-qemu/logs/config-check.log
+
+          cp out-qemu/.config out-qemu/logs/config
+          make "${ARGS[@]}" savedefconfig 2>&1 | tee out-qemu/logs/savedefconfig.log
+          cp out-qemu/defconfig out-qemu/logs/defconfig.saved
+
+      - name: Build Image
+        run: |
+          set -o pipefail
+          export ARCH=arm64 SUBARCH=arm64
+          export PATH="$GITHUB_WORKSPACE/llvm/bin:$PATH"
+          make -j4 O=out-qemu CC=clang LLVM=1 LLVM_IAS=1 \
+            CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
+            Image 2>&1 | tee out-qemu/logs/build.log
+
+      - name: Verify and collect artifacts
+        if: always()
+        run: |
+          mkdir -p artifacts
+          cp -r out-qemu/logs/* artifacts/ 2>/dev/null || true
+          if [ -f out-qemu/arch/arm64/boot/Image ]; then
+            cp out-qemu/arch/arm64/boot/Image artifacts/Image
+            ls -lh artifacts/Image
+          fi
+
+      - name: Upload build outputs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-debug-outputs
+          path: artifacts/*
+          if-no-files-found: warn
