@@ -90,12 +90,12 @@ jobs:
           set -euo pipefail
           mkdir -p llvm
 
-          LATEST_CLANG=$(curl -fsSL "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+/refs/heads/main/?format=JSON" \
+          LATEST_CLANG=$(curl -fsSL "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+/refs/heads/mirror-goog-main-llvm-toolchain-source/?format=JSON" \
             | tail -n +2 \
             | python3 -c "import sys, json; data=json.load(sys.stdin); print(sorted(e['name'] for e in data['entries'] if e['name'].startswith('clang-r'))[-1])")
 
           echo "Downloading Google AOSP Clang: ${LATEST_CLANG}"
-          curl -fL "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/${LATEST_CLANG}.tar.gz" -o clang.tar.gz
+          curl -fL "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/mirror-goog-main-llvm-toolchain-source/${LATEST_CLANG}.tar.gz" -o clang.tar.gz
 
           tar -xzf clang.tar.gz -C llvm
           rm clang.tar.gz
