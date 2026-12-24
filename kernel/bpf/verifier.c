@@ -11749,6 +11749,9 @@ static int fixup_bpf_calls(struct bpf_verifier_env *env)
 			continue;
 		if (insn->src_reg == BPF_PSEUDO_CALL)
 			continue;
+		if (prog->jit_requested && insn->src_reg == 0 &&
+		    bpf_jit_inlines_helper_call(insn->imm))
+			continue;
 
 		if (insn->imm == BPF_FUNC_get_route_realm)
 			prog->dst_needed = 1;

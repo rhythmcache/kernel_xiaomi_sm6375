@@ -738,6 +738,32 @@ emit_cond_jmp:
 		u64 func_addr;
 		int ret;
 
+		/* Implement helper call to bpf_get_current_task() inline */
+		if (insn->src_reg == 0 &&
+		    insn->imm == BPF_FUNC_get_current_task) {
+			emit(A64_MRS_SP_EL0(r0), ctx);
+			break;
+		}
+
+		/* Implement helper call to bpf_get_smp_processor_id() inline */
+		if (insn->src_reg == 0 &&
+		    insn->imm == BPF_FUNC_get_smp_processor_id) {
+#ifdef CONFIG_SMP
+			u32 cpu_offset = offsetof(struct task_struct, cpu);
+
+			emit(A64_MRS_SP_EL0(tmp), ctx);
+			if (is_lsi_offset(cpu_offset, 2)) {
+				emit(A64_LDR32I(r0, tmp, cpu_offset), ctx);
+			} else {
+				emit_a64_mov_i(1, tmp2, cpu_offset, ctx);
+				emit(A64_LDR32(r0, tmp, tmp2), ctx);
+			}
+#else
+			emit(A64_MOVZ(1, r0, 0, 0), ctx);
+#endif
+			break;
+		}
+
 		ret = bpf_jit_get_func_addr(ctx->prog, insn, extra_pass,
 					    &func_addr, &func_addr_fixed);
 		if (ret < 0)
@@ -1182,6 +1208,17 @@ out:
 u64 bpf_jit_alloc_exec_limit(void)
 {
 	return BPF_JIT_REGION_SIZE;
+}
+
+bool bpf_jit_inlines_helper_call(s32 imm)
+{
+	switch (imm) {
+	case BPF_FUNC_get_smp_processor_id:
+	case BPF_FUNC_get_current_task:
+		return true;
+	default:
+		return false;
+	}
 }
 
 void *bpf_jit_alloc_exec(unsigned long size)
