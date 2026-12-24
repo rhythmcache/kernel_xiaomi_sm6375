@@ -77,6 +77,7 @@ jobs:
                           -e DETECT_HUNG_TASK
                           -e F2FS_FS -e F2FS_FS_XATTR -e F2FS_FS_POSIX_ACL
                           -e F2FS_FS_COMPRESSION
+                          -e NET_SCHED -e NET_SCH_FQ -e VETH -e NET_NS
                           -m RCU_TORTURE_TEST -m LOCK_TORTURE_TEST)
           fi
           if [ "$KASAN_OPTS" = "true" ]; then
@@ -100,7 +101,8 @@ jobs:
             done
             if [ "$DEBUG_OPTS" = "true" ]; then
               for opt in DEBUG_VM DEBUG_VM_MAPLE_TREE DEBUG_LIST DEBUG_ATOMIC_SLEEP \
-                SLUB_DEBUG SLUB_DEBUG_ON PROVE_LOCKING DETECT_HUNG_TASK F2FS_FS; do
+                SLUB_DEBUG SLUB_DEBUG_ON PROVE_LOCKING DETECT_HUNG_TASK F2FS_FS \
+                NET_SCHED NET_SCH_FQ VETH NET_NS; do
                 grep -q "^CONFIG_${opt}=y" out-qemu/.config || { echo "DROPPED: $opt"; exit 1; }
               done
               for opt in RCU_TORTURE_TEST LOCK_TORTURE_TEST; do
@@ -155,7 +157,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [mm, f2fs, torture]
+        suite: [mm, f2fs, torture, net]
 
     steps:
       - name: Download kernel artifacts
@@ -186,7 +188,7 @@ jobs:
           mkdir -p rootfs/lib/modules rootfs/mnt/f2fs
           sudo tar -xzf minirootfs.tar.gz -C rootfs
           sudo cp /etc/resolv.conf rootfs/etc/resolv.conf
-          sudo chroot rootfs /bin/sh -c "apk add --no-cache stress-ng f2fs-tools e2fsprogs util-linux"
+          sudo chroot rootfs /bin/sh -c "apk add --no-cache stress-ng f2fs-tools e2fsprogs util-linux iproute2"
           sudo rm -f rootfs/etc/resolv.conf
 
           if ls artifacts/modules/*.ko >/dev/null 2>&1; then
@@ -263,6 +265,39 @@ jobs:
                 stress-ng --pthread 4 --futex 2 --schedmix 2 --timer 2 \
                   --timeout 120s --metrics-brief || RC=$?
               fi
+              ;;
+            net)
+              ip link set lo up || RC=$?
+              if [ "$RC" -eq 0 ]; then
+                tc qdisc replace dev lo root fq || RC=$?
+                ip netns add ns0 || RC=$?
+                ip netns add ns1 || RC=$?
+                ip link add veth0 type veth peer name veth1 || RC=$?
+                ip link set veth0 netns ns0 || RC=$?
+                ip link set veth1 netns ns1 || RC=$?
+                ip -n ns0 addr add 10.0.0.1/24 dev veth0 || RC=$?
+                ip -n ns1 addr add 10.0.0.2/24 dev veth1 || RC=$?
+                ip -n ns0 link set lo up || RC=$?
+                ip -n ns1 link set lo up || RC=$?
+                ip -n ns0 link set veth0 up || RC=$?
+                ip -n ns1 link set veth1 up || RC=$?
+                ip netns exec ns0 tc qdisc replace dev veth0 root fq || RC=$?
+                ip netns exec ns1 tc qdisc replace dev veth1 root fq || RC=$?
+              fi
+              if [ "$RC" -eq 0 ]; then
+                ip netns exec ns0 ping -c 5 -W 2 10.0.0.2 || RC=$?
+              fi
+              if [ "$RC" -eq 0 ]; then
+                stress-ng --sock 4 --udp 2 --udp-flood 2 \
+                  --timeout 120s --metrics-brief || RC=$?
+              fi
+              if [ "$RC" -eq 0 ]; then
+                ip netns exec ns0 stress-ng --sock 2 --udp 2 \
+                  --timeout 60s --metrics-brief || RC=$?
+              fi
+              ip netns exec ns0 tc -s qdisc show dev veth0 || true
+              ip netns del ns0 2>/dev/null || true
+              ip netns del ns1 2>/dev/null || true
               ;;
             *)
               echo "Unknown stress_suite: $SUITE"
