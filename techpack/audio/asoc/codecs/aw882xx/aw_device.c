@@ -15,6 +15,7 @@
 #include <linux/syscalls.h>
 #include <sound/control.h>
 #include <linux/uaccess.h>
+#include <linux/overflow.h>
 
 
 #include "aw_data_type.h"
@@ -90,8 +91,15 @@ static int aw_dev_check_cfg_by_hdr(struct aw_container *aw_cfg)
 	unsigned int end_data_offset = 0;
 	unsigned int act_data = 0;
 	unsigned int hdr_ddt_len = 0;
+	unsigned int ddt_bytes = 0;
 	uint8_t act_crc8 = 0;
 	int i;
+
+	if (!aw_cfg || aw_cfg->len < sizeof(struct aw_cfg_hdr)) {
+		aw_pr_err("acf cfg size[%d] smaller than hdr",
+			aw_cfg ? aw_cfg->len : 0);
+		return -EINVAL;
+	}
 
 	cfg_hdr = (struct aw_cfg_hdr *)aw_cfg->data;
 
@@ -101,18 +109,29 @@ static int aw_dev_check_cfg_by_hdr(struct aw_container *aw_cfg)
 		return -EINVAL;
 	}
 
-	hdr_ddt_len = cfg_hdr->a_hdr_offset + cfg_hdr->a_ddt_size;
-	if (hdr_ddt_len > aw_cfg->len) {
+	if (check_add_overflow(cfg_hdr->a_hdr_offset, cfg_hdr->a_ddt_size, &hdr_ddt_len) ||
+	    hdr_ddt_len > aw_cfg->len) {
 		aw_pr_err("hdrlen with ddt_len [%d] overflow file size[%d]",
 		cfg_hdr->a_hdr_offset, aw_cfg->len);
+		return -EINVAL;
+	}
+
+	if (check_mul_overflow(cfg_hdr->a_ddt_num, (unsigned int)sizeof(struct aw_cfg_dde), &ddt_bytes) ||
+	    ddt_bytes > cfg_hdr->a_ddt_size) {
+		aw_pr_err("ddt_num[%u] exceeds ddt_size[%u]",
+			cfg_hdr->a_ddt_num, cfg_hdr->a_ddt_size);
 		return -EINVAL;
 	}
 
 	/*check data size*/
 	cfg_dde = (struct aw_cfg_dde *)((char *)aw_cfg->data + cfg_hdr->a_hdr_offset);
 	act_data += hdr_ddt_len;
-	for (i = 0; i < cfg_hdr->a_ddt_num; i++)
-		act_data += cfg_dde[i].data_size;
+	for (i = 0; i < cfg_hdr->a_ddt_num; i++) {
+		if (check_add_overflow(act_data, cfg_dde[i].data_size, &act_data)) {
+			aw_pr_err("a_ddt_num[%d] data_size overflow", i);
+			return -EINVAL;
+		}
+	}
 
 	if (act_data != aw_cfg->len) {
 		aw_pr_err("act_data[%d] not equal to file size[%d]!",
@@ -122,8 +141,8 @@ static int aw_dev_check_cfg_by_hdr(struct aw_container *aw_cfg)
 
 	for (i = 0; i < cfg_hdr->a_ddt_num; i++) {
 		/* data check */
-		end_data_offset = cfg_dde[i].data_offset + cfg_dde[i].data_size;
-		if (end_data_offset > aw_cfg->len) {
+		if (check_add_overflow(cfg_dde[i].data_offset, cfg_dde[i].data_size, &end_data_offset) ||
+		    end_data_offset > aw_cfg->len) {
 			aw_pr_err("a_ddt_num[%d] end_data_offset[%d] overflow file size[%d]",
 				i, end_data_offset, aw_cfg->len);
 			return -EINVAL;
@@ -574,7 +593,7 @@ static int aw_dev_reg_fw_update(struct aw_device *aw_dev)
 	unsigned int reg_addr = 0;
 	unsigned int reg_val = 0;
 	unsigned int read_val;
-	int ret = -1;
+	int ret = 0;
 	unsigned int init_volume = 0;
 	struct aw_int_desc *int_desc = &aw_dev->int_desc;
 	struct aw_profctrl_desc *profctrl_desc = &aw_dev->profctrl_desc;
@@ -593,6 +612,12 @@ static int aw_dev_reg_fw_update(struct aw_device *aw_dev)
 	reg_data = aw_dev_get_prof_data(aw_dev, aw_dev->set_prof, AW_PROFILE_DATA_TYPE_REG);
 	if (reg_data == NULL)
 		return -EINVAL;
+
+	if (reg_data->len & 0x3) {
+		aw_dev_err(aw_dev->dev, "reg data len[%u] unsupported",
+			reg_data->len);
+		return -EINVAL;
+	}
 
 	data = (int16_t *)reg_data->data;
 	data_len = reg_data->len >> 1;
@@ -976,12 +1001,12 @@ static int aw_dev_syspll_check(struct aw_device *aw_dev)
 
 	ret = aw_dev_mode1_pll_check(aw_dev);
 	if (ret < 0) {
-		aw_dev_err(aw_dev->dev,
+		aw_dev_dbg(aw_dev->dev,
 			"mode1 check iis failed try switch to mode2 check");
 
 		ret= aw_dev_mode2_pll_check(aw_dev);
 		if (ret < 0)
-			aw_dev_err(aw_dev->dev, "mode2 check iis failed");
+			aw_dev_dbg(aw_dev->dev, "mode2 check iis failed");
 	}
 
 	return ret;
@@ -1000,7 +1025,7 @@ static int aw_dev_sysst_check(struct aw_device *aw_dev)
 			ret = 0;
 			break;
 		} else {
-			aw_dev_info(aw_dev->dev, "check fail, cnt=%d, reg_val=0x%04x",
+			aw_dev_dbg(aw_dev->dev, "check fail, cnt=%d, reg_val=0x%04x",
 					i, reg_val);
 			usleep_range(AW_2000_US, AW_2000_US + 10);
 		}
@@ -1330,7 +1355,7 @@ int aw_device_start(struct aw_device *aw_dev)
 	aw_dev_dbg(aw_dev->dev, "enter");
 
 	if (aw_dev->status == AW_DEV_PW_ON) {
-		aw_dev_info(aw_dev->dev, "already power on");
+		aw_dev_dbg(aw_dev->dev, "already power on");
 		return 0;
 	}
 

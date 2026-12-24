@@ -30,6 +30,7 @@
 #include <sound/control.h>
 #include <linux/uaccess.h>
 #include <linux/vmalloc.h>
+#include <linux/overflow.h>
 #include <sound/soc.h>
 #include "aw882xx.h"
 #include "aw_log.h"
@@ -413,7 +414,6 @@ static int aw882xx_mute(struct snd_soc_dai *dai, int mute, int stream)
 	if (mute) {
 		aw882xx->pstream = false;
 		cancel_delayed_work_sync(&aw882xx->dc_work);
-		cancel_delayed_work_sync(&aw882xx->start_work);
 		mutex_lock(&aw882xx->lock);
 		aw_device_stop(aw882xx->aw_pa);
 		mutex_unlock(&aw882xx->lock);
@@ -424,9 +424,7 @@ static int aw882xx_mute(struct snd_soc_dai *dai, int mute, int stream)
 		}
 		aw882xx->pstream = true;
 		mutex_lock(&aw882xx->lock);
-		/*aw882xx_start_pa(aw882xx);*/
-		queue_delayed_work(aw882xx->work_queue,
-				&aw882xx->start_work, 0);
+		aw882xx_start_pa(aw882xx);
 #ifdef AW_SPIN_ENABLE
 		if (aw882xx->index == 0) {
 			ret = aw_dev_set_spin(g_spin_value);
@@ -590,14 +588,12 @@ static int aw882xx_switch_set(struct snd_kcontrol *kcontrol,
 	if (aw882xx->pstream) {
 		if (ucontrol->value.integer.value[0] == 0) {
 			cancel_delayed_work_sync(&aw882xx->dc_work);
-			cancel_delayed_work_sync(&aw882xx->start_work);
 			mutex_lock(&aw882xx->lock);
 			aw_device_stop(aw882xx->aw_pa);
 			aw882xx->allow_pw = false;
 			mutex_unlock(&aw882xx->lock);
 			aw_dev_info(aw882xx->dev, "stop pa");
 		} else {
-			cancel_delayed_work_sync(&aw882xx->start_work);
 			mutex_lock(&aw882xx->lock);
 			aw882xx->allow_pw = true;
 			if (aw882xx->fw_status == AW_DEV_FW_OK)
@@ -689,7 +685,7 @@ static void aw882xx_request_firmware(struct work_struct *work)
 
 	mutex_lock(&g_aw882xx_lock);
 	if (g_awinic_cfg == NULL) {
-		aw_cfg = vzalloc(cont->size + sizeof(int));
+		aw_cfg = vzalloc(struct_size(aw_cfg, data, cont->size));
 		if (aw_cfg == NULL) {
 			release_firmware(cont);
 			aw_dev_err(aw882xx->dev, "malloc failed");
@@ -733,17 +729,6 @@ static void aw882xx_request_firmware(struct work_struct *work)
 	mutex_unlock(&aw882xx->lock);
 }
 
-static void aw882xx_startup_work(struct work_struct *work)
-{
-	struct aw882xx *aw882xx = container_of(work, struct aw882xx, start_work.work);
-
-	aw_dev_dbg(aw882xx->dev, "enter");
-
-	mutex_lock(&aw882xx->lock);
-	aw882xx_start_pa(aw882xx);
-	mutex_unlock(&aw882xx->lock);
-}
-
 static void aw882xx_dc_prot_work(struct work_struct *work)
 {
 	struct aw882xx *aw882xx = container_of(work, struct aw882xx, dc_work.work);
@@ -754,7 +739,6 @@ static void aw882xx_dc_prot_work(struct work_struct *work)
 		if (dev_status) {
 			dc_status = aw_dev_dc_status(aw882xx->aw_pa);
 			if (dc_status > 0) {
-				cancel_delayed_work_sync(&aw882xx->start_work);
 				mutex_lock(&aw882xx->lock);
 				aw_device_stop(aw882xx->aw_pa);
 				mutex_unlock(&aw882xx->lock);
@@ -1306,7 +1290,6 @@ static int aw882xx_codec_probe(aw_snd_soc_codec_t *aw_codec)
 		return -EINVAL;
 	}
 
-	INIT_DELAYED_WORK(&aw882xx->start_work, aw882xx_startup_work);
 	INIT_DELAYED_WORK(&aw882xx->interrupt_work, aw882xx_interrupt_work);
 	INIT_DELAYED_WORK(&aw882xx->dc_work, aw882xx_dc_prot_work);
 	INIT_DELAYED_WORK(&aw882xx->fw_work, aw882xx_request_firmware);
@@ -1327,12 +1310,20 @@ static int aw882xx_codec_probe(aw_snd_soc_codec_t *aw_codec)
 	return 0;
 }
 
+static void aw882xx_cancel_works(struct aw882xx *aw882xx)
+{
+	cancel_delayed_work_sync(&aw882xx->fw_work);
+	cancel_delayed_work_sync(&aw882xx->interrupt_work);
+	cancel_delayed_work_sync(&aw882xx->dc_work);
+}
+
 #ifdef AW_KERNEL_VER_OVER_4_19_1
 static void aw882xx_codec_remove(aw_snd_soc_codec_t *aw_codec)
 {
 	struct aw882xx *aw882xx =
 		aw_componet_codec_ops.codec_get_drvdata(aw_codec);
 	aw_dev_dbg(aw882xx->dev, "enter");
+	aw882xx_cancel_works(aw882xx);
 	aw_dev_deinit(aw882xx->aw_pa);
 	destroy_workqueue(aw882xx->work_queue);
 	aw882xx->work_queue = NULL;
@@ -1344,6 +1335,7 @@ static int aw882xx_codec_remove(aw_snd_soc_codec_t *aw_codec)
 		aw_componet_codec_ops.codec_get_drvdata(aw_codec);
 
 	aw_dev_dbg(aw882xx->dev, "enter");
+	aw882xx_cancel_works(aw882xx);
 	aw_dev_deinit(aw882xx->aw_pa);
 	destroy_workqueue(aw882xx->work_queue);
 	aw882xx->work_queue = NULL;
