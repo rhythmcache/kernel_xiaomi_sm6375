@@ -2698,6 +2698,25 @@ static inline bool sk_fullsock(const struct sock *sk)
 	return (1 << sk->sk_state) & ~(TCPF_TIME_WAIT | TCPF_NEW_SYN_RECV);
 }
 
+#ifdef CONFIG_CGROUP_BPF
+/* Opportunistic check to see whether we have any BPF program attached.
+ * A NULL or non-fullsock socket has no valid sk_cgrp_data.
+ */
+static inline bool cgroup_bpf_sock_enabled(struct sock *sk,
+					   enum bpf_attach_type type)
+{
+	struct cgroup *cgrp;
+	struct bpf_prog_array *array;
+
+	if (!sk || !sk_fullsock(sk))
+		return false;
+
+	cgrp = sock_cgroup_ptr(&sk->sk_cgrp_data);
+	array = rcu_access_pointer(cgrp->bpf.effective[type]);
+	return array != &bpf_empty_prog_array.hdr;
+}
+#endif
+
 static inline bool
 sk_is_refcounted(struct sock *sk)
 {
