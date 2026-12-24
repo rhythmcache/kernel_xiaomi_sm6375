@@ -621,6 +621,27 @@ static void *__htab_map_lookup_elem_u64(struct bpf_map *map, void *key)
 	return __htab_lookup(map, key, sizeof(u64));
 }
 
+typedef void *(*htab_lookup_fn)(struct bpf_map *map, void *key);
+
+static htab_lookup_fn htab_gen_lookup_fn(const struct bpf_map *map)
+{
+	BUILD_BUG_ON(!__same_type(&__htab_map_lookup_elem,
+		     (htab_lookup_fn)NULL));
+	BUILD_BUG_ON(!__same_type(&__htab_map_lookup_elem_u32,
+		     (htab_lookup_fn)NULL));
+	BUILD_BUG_ON(!__same_type(&__htab_map_lookup_elem_u64,
+		     (htab_lookup_fn)NULL));
+
+	switch (map->key_size) {
+	case sizeof(u32):
+		return __htab_map_lookup_elem_u32;
+	case sizeof(u64):
+		return __htab_map_lookup_elem_u64;
+	default:
+		return __htab_map_lookup_elem;
+	}
+}
+
 static void *htab_map_lookup_elem(struct bpf_map *map, void *key)
 {
 	struct htab_elem *l = __htab_map_lookup_elem(map, key);
@@ -647,18 +668,7 @@ static int htab_map_gen_lookup(struct bpf_map *map, struct bpf_insn *insn_buf)
 	struct bpf_insn *insn = insn_buf;
 	const int ret = BPF_REG_0;
 
-	BUILD_BUG_ON(!__same_type(&__htab_map_lookup_elem,
-		     (void *(*)(struct bpf_map *map, void *key))NULL));
-	BUILD_BUG_ON(!__same_type(&__htab_map_lookup_elem_u32,
-		     (void *(*)(struct bpf_map *map, void *key))NULL));
-	BUILD_BUG_ON(!__same_type(&__htab_map_lookup_elem_u64,
-		     (void *(*)(struct bpf_map *map, void *key))NULL));
-	if (map->key_size == sizeof(u32))
-		*insn++ = BPF_EMIT_CALL(BPF_CAST_CALL(__htab_map_lookup_elem_u32));
-	else if (map->key_size == sizeof(u64))
-		*insn++ = BPF_EMIT_CALL(BPF_CAST_CALL(__htab_map_lookup_elem_u64));
-	else
-		*insn++ = BPF_EMIT_CALL(BPF_CAST_CALL(__htab_map_lookup_elem));
+	*insn++ = BPF_EMIT_CALL(BPF_CAST_CALL(htab_gen_lookup_fn(map)));
 	*insn++ = BPF_JMP_IMM(BPF_JEQ, ret, 0, 1);
 	*insn++ = BPF_ALU64_IMM(BPF_ADD, ret,
 				offsetof(struct htab_elem, key) +
@@ -697,9 +707,7 @@ static int htab_lru_map_gen_lookup(struct bpf_map *map,
 	const int ret = BPF_REG_0;
 	const int ref_reg = BPF_REG_1;
 
-	BUILD_BUG_ON(!__same_type(&__htab_map_lookup_elem,
-		     (void *(*)(struct bpf_map *map, void *key))NULL));
-	*insn++ = BPF_EMIT_CALL(BPF_CAST_CALL(__htab_map_lookup_elem));
+	*insn++ = BPF_EMIT_CALL(BPF_CAST_CALL(htab_gen_lookup_fn(map)));
 	*insn++ = BPF_JMP_IMM(BPF_JEQ, ret, 0, 4);
 	*insn++ = BPF_LDX_MEM(BPF_B, ref_reg, ret,
 			      offsetof(struct htab_elem, lru_node) +
@@ -2143,9 +2151,7 @@ static int htab_of_map_gen_lookup(struct bpf_map *map,
 	struct bpf_insn *insn = insn_buf;
 	const int ret = BPF_REG_0;
 
-	BUILD_BUG_ON(!__same_type(&__htab_map_lookup_elem,
-		     (void *(*)(struct bpf_map *map, void *key))NULL));
-	*insn++ = BPF_EMIT_CALL(BPF_CAST_CALL(__htab_map_lookup_elem));
+	*insn++ = BPF_EMIT_CALL(BPF_CAST_CALL(htab_gen_lookup_fn(map)));
 	*insn++ = BPF_JMP_IMM(BPF_JEQ, ret, 0, 2);
 	*insn++ = BPF_ALU64_IMM(BPF_ADD, ret,
 				offsetof(struct htab_elem, key) +
