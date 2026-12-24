@@ -377,6 +377,7 @@ struct tcp_sock {
 
 /* Receiver side RTT estimation */
 	u32 rcv_rtt_last_tsecr;
+	u32 rcv_collapse_credit; /* memory queued since last collapse */
 	struct {
 		u32	rtt_us;
 		u32	seq;
@@ -385,7 +386,7 @@ struct tcp_sock {
 
 /* Receiver queue space */
 	struct {
-		u32	space;
+		int	space;
 		u32	seq;
 		u64	time;
 	} rcvq_space;

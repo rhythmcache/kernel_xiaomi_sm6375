@@ -347,6 +347,7 @@ void tcp_delack_timer_handler(struct sock *sk);
 int tcp_ioctl(struct sock *sk, int cmd, unsigned long arg);
 int tcp_rcv_state_process(struct sock *sk, struct sk_buff *skb);
 void tcp_rcv_established(struct sock *sk, struct sk_buff *skb);
+void tcp_rcvbuf_grow(struct sock *sk, u32 newval);
 void tcp_rcv_space_adjust(struct sock *sk);
 int tcp_twsk_unique(struct sock *sk, struct sock *sktw, void *twp);
 void tcp_twsk_destructor(struct sock *sk);
@@ -721,7 +722,7 @@ static inline void tcp_fast_path_check(struct sock *sk)
 static inline u32 tcp_rto_min(struct sock *sk)
 {
 	const struct dst_entry *dst = __sk_dst_get(sk);
-	u32 rto_min = inet_csk(sk)->icsk_rto_min;
+	u32 rto_min = READ_ONCE(inet_csk(sk)->icsk_rto_min);
 
 	if (dst && dst_metric_locked(dst, RTAX_RTO_MIN))
 		rto_min = dst_metric_rtt(dst, RTAX_RTO_MIN);
@@ -1485,6 +1486,20 @@ static inline int tcp_win_from_space(const struct sock *sk, int space)
 	return tcp_adv_win_scale <= 0 ?
 		(space>>(-tcp_adv_win_scale)) :
 		space - (space>>tcp_adv_win_scale);
+}
+
+/* inverse of tcp_win_from_space()
+ * tcp_win_from_space(): scale <= 0 -> space >> -scale ; scale > 0 -> space - (space >> scale)
+ * Exact inverse for the scale > 0 case is win * 2^scale / (2^scale - 1).
+ */
+static inline int tcp_space_from_win(const struct sock *sk, int win)
+{
+	int tcp_adv_win_scale = READ_ONCE(sock_net(sk)->ipv4.sysctl_tcp_adv_win_scale);
+
+	if (tcp_adv_win_scale <= 0)
+		return win << (-tcp_adv_win_scale);
+	return (int)div_u64((u64)win << tcp_adv_win_scale,
+			    (1U << tcp_adv_win_scale) - 1);
 }
 
 /* Note: caller must be prepared to deal with negative returns */

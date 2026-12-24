@@ -454,6 +454,16 @@ tcp_moderate_rcvbuf - BOOLEAN
 	match the size required by the path for full throughput.  Enabled by
 	default.
 
+tcp_rcvbuf_low_rtt - INTEGER
+	rcvbuf autotuning can over estimate final socket rcvbuf, which
+	can lead to cache trashing for high throughput flows.
+
+	For small RTT flows (below tcp_rcvbuf_low_rtt usecs), we relax
+	rcvbuf growth: a few additional ms to reach the final (and smaller)
+	rcvbuf is a good tradeoff.
+
+	Default: 1000 (1 ms)
+
 tcp_mtu_probing - INTEGER
 	Controls TCP Packetization-Layer Path MTU Discovery.  Takes three
 	values:
@@ -700,6 +710,24 @@ Enable timestamps as defined in RFC1323.
 	each connection rather than only using the current time.
 	2: Like 1, but without random offsets.
 	Default: 1
+
+tcp_tso_rtt_log - INTEGER
+	Adjustment of TSO packet sizes based on min_rtt.
+
+	TCP autosizing can be tweaked for flows having small RTT. With the
+	new mechanism, TSO sizing is increased using:
+
+	distance = min_rtt_usec / (2^tcp_tso_rtt_log)
+	tso_packet_size += gso_max_size >> distance;
+
+	This means that flows between very close hosts can use bigger TSO
+	packets, reducing their cpu costs.
+
+	If you want to use the old autosizing, set this sysctl to 0.
+
+	Possible values are [0, 31], inclusive.
+
+	Default: 9  (2^9 = 512 usec)
 
 tcp_min_tso_segs - INTEGER
 	Minimal number of segments per TSO frame.

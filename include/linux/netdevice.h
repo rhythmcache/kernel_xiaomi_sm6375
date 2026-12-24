@@ -1814,6 +1814,8 @@ enum netdev_priv_flags {
  *	@gso_max_size:	Maximum size of generic segmentation offload
  *	@gso_max_segs:	Maximum number of segments that can be passed to the
  *			NIC for GSO
+ *	@gro_max_size:	Maximum size of aggregated packet in generic
+ *			receive offload (GRO)
  *
  *	@dcbnl_ops:	Data Center Bridging netlink ops
  *	@num_tc:	Number of traffic classes in the net device
@@ -2020,6 +2022,8 @@ struct net_device {
 
 	struct bpf_prog __rcu	*xdp_prog;
 	unsigned long		gro_flush_timeout;
+#define GRO_MAX_SIZE		65536
+	unsigned int		gro_max_size;
 	rx_handler_func_t __rcu	*rx_handler;
 	void __rcu		*rx_handler_data;
 
@@ -2819,7 +2823,7 @@ static inline void *skb_gro_header_fast(struct sk_buff *skb,
 
 static inline int skb_gro_header_hard(struct sk_buff *skb, unsigned int hlen)
 {
-	return NAPI_GRO_CB(skb)->frag0_len < hlen;
+	return likely(NAPI_GRO_CB(skb)->frag0_len >= hlen) ? 0 : 1;
 }
 
 static inline void skb_gro_frag0_invalidate(struct sk_buff *skb)
@@ -2828,13 +2832,19 @@ static inline void skb_gro_frag0_invalidate(struct sk_buff *skb)
 	NAPI_GRO_CB(skb)->frag0_len = 0;
 }
 
+/* A pull can release the page fragment frag0 points to, or reallocate
+ * skb->head, even if it fails. Invalidate frag0 first so later
+ * skb_gro_header() and skb_gro_network_header() calls no longer use it.
+ * Unlike newer kernels, this helper also clears frag0 itself, because
+ * skb_gro_network_header() below still dereferences it.
+ */
 static inline void *skb_gro_header_slow(struct sk_buff *skb, unsigned int hlen,
 					unsigned int offset)
 {
+	skb_gro_frag0_invalidate(skb);
 	if (!pskb_may_pull(skb, hlen))
 		return NULL;
 
-	skb_gro_frag0_invalidate(skb);
 	return skb->data + offset;
 }
 
@@ -4730,6 +4740,13 @@ static inline void netif_set_gso_max_size(struct net_device *dev,
 					  unsigned int size)
 {
 	dev->gso_max_size = size;
+}
+
+static inline void netif_set_gro_max_size(struct net_device *dev,
+					  unsigned int size)
+{
+	/* This pairs with the READ_ONCE() in skb_gro_receive() */
+	WRITE_ONCE(dev->gro_max_size, size);
 }
 
 static inline void skb_gso_error_unwind(struct sk_buff *skb, __be16 protocol,

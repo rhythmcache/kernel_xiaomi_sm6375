@@ -167,6 +167,11 @@ enum {
 	IFLA_NEW_IFINDEX,
 	IFLA_MIN_MTU,
 	IFLA_MAX_MTU,
+	/* Attributes 52-57 (IFLA_PROP_LIST .. IFLA_PARENT_DEV_BUS_NAME)
+	 * are not implemented in this tree. Keep IFLA_GRO_MAX_SIZE at its
+	 * upstream numeric value (58).
+	 */
+	IFLA_GRO_MAX_SIZE = 58,
 	__IFLA_MAX
 };
 
