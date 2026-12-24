@@ -84,39 +84,21 @@ jobs:
             gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \
             git libssl-dev libelf-dev lz4 xz-utils zip python3
 
-      - name: Download & Set up latest LLVM
+      - name: Download & Set up latest Google AOSP Clang
         if: steps.check_variant.outputs.should_run == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           mkdir -p llvm
 
-          TAGS=$(gh release list --repo llvm/llvm-project --exclude-pre-releases --limit 10 --json tagName --jq '.[].tagName')
-          FOUND=false
+          LATEST_CLANG=$(curl -fsSL "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+/refs/heads/main/?format=JSON" \
+            | tail -n +2 \
+            | python3 -c "import sys, json; data=json.load(sys.stdin); print(sorted(e['name'] for e in data['entries'] if e['name'].startswith('clang-r'))[-1])")
 
-          for tag in $TAGS; do
-            echo "Trying LLVM release $tag"
-            rm -f llvm.tar.xz
-            if gh release download "$tag" \
-                 --repo llvm/llvm-project \
-                 --pattern 'LLVM-*-Linux-X64.tar.xz' \
-                 --output llvm.tar.xz \
-               && xz -t llvm.tar.xz; then
-              echo "Download verified for $tag"
-              FOUND=true
-              break
-            fi
-            echo "Asset not available for $tag, falling back to previous release..."
-          done
+          echo "Downloading Google AOSP Clang: ${LATEST_CLANG}"
+          curl -fL "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/${LATEST_CLANG}.tar.gz" -o clang.tar.gz
 
-          if [ "$FOUND" != "true" ]; then
-            echo "::error::LLVM download failed across recent releases"
-            exit 1
-          fi
-
-          tar -xJf llvm.tar.xz --strip-components=1 -C llvm
-          rm llvm.tar.xz
+          tar -xzf clang.tar.gz -C llvm
+          rm clang.tar.gz
           echo "$GITHUB_WORKSPACE/llvm/bin" >> $GITHUB_PATH
 
           llvm/bin/clang --version
