@@ -148,8 +148,9 @@ struct kgsl_iommu {
  * @svm_start: Start of shared virtual memory range. Addresses in this
  *		range are also valid in the process's CPU address space.
  * @svm_end: End of the shared virtual memory range.
- * @svm_start: 32 bit compatible range, for old clients who lack bits
- * @svm_end: end of 32 bit compatible range
+ * @compat_va_start: 32 bit compatible range, for old clients who lack bits
+ * @compat_va_end: end of 32 bit compatible range
+ * @va_hint: Virtual address hint for 64-bit non-SVM allocations
  */
 struct kgsl_iommu_pt {
 	struct iommu_domain *domain;
@@ -165,6 +166,7 @@ struct kgsl_iommu_pt {
 	uint64_t svm_end;
 	uint64_t compat_va_start;
 	uint64_t compat_va_end;
+	uint64_t va_hint;
 };
 
 #endif
