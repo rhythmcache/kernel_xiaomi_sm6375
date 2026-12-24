@@ -157,7 +157,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [mm, f2fs, torture, net]
+        suite: [mm, f2fs, torture, net, selftest]
 
     steps:
       - name: Download kernel artifacts
@@ -298,6 +298,19 @@ jobs:
               ip netns exec ns0 tc -s qdisc show dev veth0 || true
               ip netns del ns0 2>/dev/null || true
               ip netns del ns1 2>/dev/null || true
+              ;;
+            selftest)
+              if [ -f /lib/modules/test_bpf.ko ]; then
+                insmod /lib/modules/test_bpf.ko || RC=$?
+                rmmod test_bpf 2>/dev/null || true
+              else
+                echo "Missing /lib/modules/test_bpf.ko"
+                RC=2
+              fi
+              if [ "$RC" -eq 0 ] && [ -f /lib/modules/test_maple_tree.ko ]; then
+                insmod /lib/modules/test_maple_tree.ko || RC=$?
+                rmmod test_maple_tree 2>/dev/null || true
+              fi
               ;;
             *)
               echo "Unknown stress_suite: $SUITE"
