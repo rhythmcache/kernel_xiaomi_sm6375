@@ -486,7 +486,7 @@ static void __vma_link_file(struct vm_area_struct *vma)
 void vma_mas_store(struct vm_area_struct *vma, struct ma_state *mas)
 {
 	trace_vma_store(mas->tree, vma);
-	mas_set_range(mas, vma->vm_start, vma->vm_end - 1);
+	__mas_set_range(mas, vma->vm_start, vma->vm_end - 1);
 	mas_store_prealloc(mas, vma);
 }
 
@@ -2687,7 +2687,7 @@ detach_vmas_to_be_unmapped(struct mm_struct *mm, struct ma_state *mas,
 
 	insertion_point = (prev ? &prev->vm_next : &mm->mmap);
 	vma->vm_prev = NULL;
-	mas_set_range(mas, vma->vm_start, end - 1);
+	__mas_set_range(mas, vma->vm_start, end - 1);
 	mas_store_prealloc(mas, NULL);
 	do {
 		mm->map_count--;
