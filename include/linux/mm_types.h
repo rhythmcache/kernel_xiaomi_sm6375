@@ -619,16 +619,16 @@ struct vma_iterator {
 		.mas = {						\
 			.tree = &mm->mm_mt,				\
 			.index = addr,					\
-			.node = MAS_START,				\
+			.max = ULONG_MAX,				\
+			.status = ma_start,				\
+			.node = NULL,					\
 		},							\
 	}
 
 static inline void vma_iter_init(struct vma_iterator *vmi,
 		struct mm_struct *mm, unsigned long addr)
 {
-	vmi->mas.tree = &mm->mm_mt;
-	vmi->mas.index = addr;
-	vmi->mas.node = MAS_START;
+	mas_init(&vmi->mas, &mm->mm_mt, addr);
 }
 
 /* Pointer magic because the dynamic array size confuses some compilers. */
