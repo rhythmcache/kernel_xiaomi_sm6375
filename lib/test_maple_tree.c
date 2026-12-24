@@ -3745,12 +3745,12 @@ static noinline void __init alloc_cyclic_testing(struct maple_tree *mt)
 {
 	unsigned long location;
 	unsigned long next;
-	int ret = 0;
+	int i, ret = 0;
 	MA_STATE(mas, mt, 0, 0);
 
 	next = 0;
 	mtree_lock(mt);
-	for (int i = 0; i < 100; i++) {
+	for (i = 0; i < 100; i++) {
 		mas_alloc_cyclic(&mas, &location, mt, 2, ULONG_MAX, &next, GFP_KERNEL);
 		MAS_BUG_ON(&mas, i != location - 2);
 		MAS_BUG_ON(&mas, mas.index != location);
@@ -3762,7 +3762,7 @@ static noinline void __init alloc_cyclic_testing(struct maple_tree *mt)
 	mtree_destroy(mt);
 	next = 0;
 	mt_init_flags(mt, MT_FLAGS_ALLOC_RANGE);
-	for (int i = 0; i < 100; i++) {
+	for (i = 0; i < 100; i++) {
 		mtree_alloc_cyclic(mt, &location, mt, 2, ULONG_MAX, &next, GFP_KERNEL);
 		MT_BUG_ON(mt, i != location - 2);
 		MT_BUG_ON(mt, i != next - 3);
@@ -3779,7 +3779,7 @@ static noinline void __init alloc_cyclic_testing(struct maple_tree *mt)
 	 */
 	next = 0;
 	mt_init_flags(mt, MT_FLAGS_ALLOC_RANGE);
-	for (int i = 0; i < 1023; i++) {
+	for (i = 0; i < 1023; i++) {
 		mtree_alloc_cyclic(mt, &location, mt, 2, 1024, &next, GFP_KERNEL);
 		MT_BUG_ON(mt, i != location - 2);
 		MT_BUG_ON(mt, i != next - 3);
