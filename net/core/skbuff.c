@@ -118,6 +118,9 @@ static struct kmem_cache *skb_small_head_cache __ro_after_init;
 	(__GFP_RECLAIMABLE |						\
 	 (IS_ENABLED(CONFIG_ZONE_DMA) ? __GFP_DMA : 0) |		\
 	 (IS_ENABLED(CONFIG_MEMCG) ? __GFP_ACCOUNT : 0))
+#else
+/* SLOB has no dedicated small-head cache; keep the 5.4 RX threshold. */
+#define SKB_SMALL_HEAD_CACHE_SIZE 1024
 #endif /* HAVE_SKB_SMALL_HEAD_CACHE */
 
 int sysctl_max_skb_frags __read_mostly = MAX_SKB_FRAGS;
