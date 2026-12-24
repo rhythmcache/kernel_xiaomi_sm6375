@@ -2687,7 +2687,6 @@ detach_vmas_to_be_unmapped(struct mm_struct *mm, struct ma_state *mas,
 
 	insertion_point = (prev ? &prev->vm_next : &mm->mmap);
 	vma->vm_prev = NULL;
-	__mas_set_range(mas, vma->vm_start, end - 1);
 	mas_store_prealloc(mas, NULL);
 	do {
 		mm->map_count--;
