@@ -228,13 +228,12 @@ static int rmnet_newlink(struct net *src_net, struct net_device *dev,
 
 	if (data[IFLA_RMNET_UL_AGG_PARAMS]) {
 		void *agg_params;
-		unsigned long irq_flags;
 
 		agg_params = nla_data(data[IFLA_RMNET_UL_AGG_PARAMS]);
-		spin_lock_irqsave(&port->agg_lock, irq_flags);
+		spin_lock_bh(&port->agg_lock);
 		memcpy(&port->egress_agg_params, agg_params,
 		       sizeof(port->egress_agg_params));
-		spin_unlock_irqrestore(&port->agg_lock, irq_flags);
+		spin_unlock_bh(&port->agg_lock);
 	}
 
 	return 0;

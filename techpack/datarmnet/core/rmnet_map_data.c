@@ -1322,11 +1322,10 @@ static void rmnet_map_flush_tx_packet_work(struct work_struct *work)
 {
 	struct sk_buff *skb = NULL;
 	struct rmnet_port *port;
-	unsigned long flags;
 
 	port = container_of(work, struct rmnet_port, agg_wq);
 
-	spin_lock_irqsave(&port->agg_lock, flags);
+	spin_lock_bh(&port->agg_lock);
 	if (likely(port->agg_state == -EINPROGRESS)) {
 		/* Buffer may have already been shipped out */
 		if (likely(port->agg_skb)) {
@@ -1338,9 +1337,9 @@ static void rmnet_map_flush_tx_packet_work(struct work_struct *work)
 		port->agg_state = 0;
 	}
 
-	spin_unlock_irqrestore(&port->agg_lock, flags);
 	if (skb)
 		dev_queue_xmit(skb);
+	spin_unlock_bh(&port->agg_lock);
 }
 
 enum hrtimer_restart rmnet_map_flush_tx_packet_queue(struct hrtimer *t)
@@ -1495,12 +1494,12 @@ static struct sk_buff *rmnet_map_build_skb(struct rmnet_port *port)
 	return skb;
 }
 
-static void rmnet_map_send_agg_skb(struct rmnet_port *port, unsigned long flags)
+static void rmnet_map_send_agg_skb(struct rmnet_port *port)
 {
 	struct sk_buff *agg_skb;
 
 	if (!port->agg_skb) {
-		spin_unlock_irqrestore(&port->agg_lock, flags);
+		spin_unlock_bh(&port->agg_lock);
 		return;
 	}
 
@@ -1510,26 +1509,25 @@ static void rmnet_map_send_agg_skb(struct rmnet_port *port, unsigned long flags)
 	port->agg_count = 0;
 	memset(&port->agg_time, 0, sizeof(port->agg_time));
 	port->agg_state = 0;
-	spin_unlock_irqrestore(&port->agg_lock, flags);
-	hrtimer_cancel(&port->hrtimer);
 	dev_queue_xmit(agg_skb);
+	spin_unlock_bh(&port->agg_lock);
+	hrtimer_cancel(&port->hrtimer);
 }
 
 void rmnet_map_tx_aggregate(struct sk_buff *skb, struct rmnet_port *port)
 {
 	struct timespec64 diff, last;
 	int size;
-	unsigned long flags;
 
 new_packet:
-	spin_lock_irqsave(&port->agg_lock, flags);
+	spin_lock_bh(&port->agg_lock);
 	memcpy(&last, &port->agg_last, sizeof(last));
 	ktime_get_real_ts64(&port->agg_last);
 
 	if ((port->data_format & RMNET_EGRESS_FORMAT_PRIORITY) &&
 	    skb->priority) {
 		/* Send out any aggregated SKBs we have */
-		rmnet_map_send_agg_skb(port, flags);
+		rmnet_map_send_agg_skb(port);
 		/* Send out the priority SKB. Not holding agg_lock anymore */
 		skb->protocol = htons(ETH_P_MAP);
 		dev_queue_xmit(skb);
@@ -1545,9 +1543,9 @@ new_packet:
 
 		if (diff.tv_sec > 0 || diff.tv_nsec > rmnet_agg_bypass_time ||
 		    size <= 0) {
-			spin_unlock_irqrestore(&port->agg_lock, flags);
 			skb->protocol = htons(ETH_P_MAP);
 			dev_queue_xmit(skb);
+			spin_unlock_bh(&port->agg_lock);
 			return;
 		}
 
@@ -1556,9 +1554,9 @@ new_packet:
 			port->agg_skb = 0;
 			port->agg_count = 0;
 			memset(&port->agg_time, 0, sizeof(port->agg_time));
-			spin_unlock_irqrestore(&port->agg_lock, flags);
 			skb->protocol = htons(ETH_P_MAP);
 			dev_queue_xmit(skb);
+			spin_unlock_bh(&port->agg_lock);
 			return;
 		}
 
@@ -1576,7 +1574,7 @@ new_packet:
 	if (skb->len > size ||
 	    port->agg_count >= port->egress_agg_params.agg_count ||
 	    diff.tv_sec > 0 || diff.tv_nsec > rmnet_agg_time_limit) {
-		rmnet_map_send_agg_skb(port, flags);
+		rmnet_map_send_agg_skb(port);
 		goto new_packet;
 	}
 
@@ -1591,15 +1589,13 @@ schedule:
 			      ns_to_ktime(port->egress_agg_params.agg_time),
 			      HRTIMER_MODE_REL);
 	}
-	spin_unlock_irqrestore(&port->agg_lock, flags);
+	spin_unlock_bh(&port->agg_lock);
 }
 
 void rmnet_map_update_ul_agg_config(struct rmnet_port *port, u16 size,
 				    u8 count, u8 features, u32 time)
 {
-	unsigned long irq_flags;
-
-	spin_lock_irqsave(&port->agg_lock, irq_flags);
+	spin_lock_bh(&port->agg_lock);
 	port->egress_agg_params.agg_count = count;
 	port->egress_agg_params.agg_time = time;
 	port->egress_agg_params.agg_size = size;
@@ -1623,7 +1619,7 @@ void rmnet_map_update_ul_agg_config(struct rmnet_port *port, u16 size,
 		rmnet_alloc_agg_pages(port);
 
 done:
-	spin_unlock_irqrestore(&port->agg_lock, irq_flags);
+	spin_unlock_bh(&port->agg_lock);
 }
 
 void rmnet_map_tx_aggregate_init(struct rmnet_port *port)
@@ -1645,12 +1641,10 @@ void rmnet_map_tx_aggregate_init(struct rmnet_port *port)
 
 void rmnet_map_tx_aggregate_exit(struct rmnet_port *port)
 {
-	unsigned long flags;
-
 	hrtimer_cancel(&port->hrtimer);
 	cancel_work_sync(&port->agg_wq);
 
-	spin_lock_irqsave(&port->agg_lock, flags);
+	spin_lock_bh(&port->agg_lock);
 	if (port->agg_state == -EINPROGRESS) {
 		if (port->agg_skb) {
 			kfree_skb(port->agg_skb);
@@ -1663,30 +1657,29 @@ void rmnet_map_tx_aggregate_exit(struct rmnet_port *port)
 	}
 
 	rmnet_free_agg_pages(port);
-	spin_unlock_irqrestore(&port->agg_lock, flags);
+	spin_unlock_bh(&port->agg_lock);
 }
 
 void rmnet_map_tx_qmap_cmd(struct sk_buff *qmap_skb)
 {
 	struct rmnet_port *port;
 	struct sk_buff *agg_skb;
-	unsigned long flags;
 
 	port = rmnet_get_port(qmap_skb->dev);
 
 	if (port && (port->data_format & RMNET_EGRESS_FORMAT_AGGREGATION)) {
-		spin_lock_irqsave(&port->agg_lock, flags);
+		spin_lock_bh(&port->agg_lock);
 		if (port->agg_skb) {
 			agg_skb = port->agg_skb;
 			port->agg_skb = 0;
 			port->agg_count = 0;
 			memset(&port->agg_time, 0, sizeof(port->agg_time));
 			port->agg_state = 0;
-			spin_unlock_irqrestore(&port->agg_lock, flags);
-			hrtimer_cancel(&port->hrtimer);
 			dev_queue_xmit(agg_skb);
+			spin_unlock_bh(&port->agg_lock);
+			hrtimer_cancel(&port->hrtimer);
 		} else {
-			spin_unlock_irqrestore(&port->agg_lock, flags);
+			spin_unlock_bh(&port->agg_lock);
 		}
 	}
 
