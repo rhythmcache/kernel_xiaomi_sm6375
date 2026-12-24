@@ -1184,10 +1184,14 @@ static int rmnet_map_data_check_coal_header(struct sk_buff *skb,
 	struct rmnet_map_v5_coal_header *coal_hdr;
 	unsigned char *data = rmnet_map_data_ptr(skb);
 	struct rmnet_priv *priv = netdev_priv(skb->dev);
-	u32 available;
 	u64 mask = 0;
 	int i;
 	u8 veid, pkts = 0;
+
+	if (skb->len < sizeof(struct rmnet_map_header) + sizeof(*coal_hdr)) {
+		priv->stats.coal.coal_hdr_nlo_err++;
+		return -EINVAL;
+	}
 
 	coal_hdr = ((struct rmnet_map_v5_coal_header *)
 		    (data + sizeof(struct rmnet_map_header)));
@@ -1195,12 +1199,6 @@ static int rmnet_map_data_check_coal_header(struct sk_buff *skb,
 
 	if (coal_hdr->num_nlos == 0 ||
 	    coal_hdr->num_nlos > RMNET_MAP_V5_MAX_NLOS) {
-		priv->stats.coal.coal_hdr_nlo_err++;
-		return -EINVAL;
-	}
-
-	available = ntohs(((struct rmnet_map_header *)data)->pkt_len);
-	if (available < sizeof(*coal_hdr)) {
 		priv->stats.coal.coal_hdr_nlo_err++;
 		return -EINVAL;
 	}

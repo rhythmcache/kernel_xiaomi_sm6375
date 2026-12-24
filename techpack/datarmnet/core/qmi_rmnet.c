@@ -597,7 +597,6 @@ qmi_rmnet_setup_client(void *port, struct qmi_info *qmi, struct tcmsg *tcm)
 {
 	int idx, err = 0;
 	struct svc_info svc;
-	bool alloc_qmi = false;
 
 	ASSERT_RTNL();
 
@@ -613,7 +612,6 @@ qmi_rmnet_setup_client(void *port, struct qmi_info *qmi, struct tcmsg *tcm)
 			return -ENOMEM;
 
 		rmnet_init_qmi_pt(port, qmi);
-		alloc_qmi = true;
 	}
 
 	qmi->flag = tcm->tcm_ifindex;
@@ -627,15 +625,6 @@ qmi_rmnet_setup_client(void *port, struct qmi_info *qmi, struct tcmsg *tcm)
 			err = dfc_qmap_client_init(port, idx, &svc, qmi);
 		else
 			err = dfc_qmi_client_init(port, idx, &svc, qmi);
-
-		if (err) {
-			if (alloc_qmi) {
-				rmnet_reset_qmi_pt(port);
-				kfree(qmi);
-			}
-			return err;
-		}
-
 		qmi->dfc_client_exiting[idx] = false;
 	}
 
