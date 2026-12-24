@@ -390,7 +390,7 @@ static int _iommu_map_sg(struct kgsl_pagetable *pt,
 {
 	struct kgsl_device *device = KGSL_MMU_DEVICE(pt->mmu);
 	struct kgsl_iommu_pt *iommu_pt = pt->priv;
-	size_t mapped;
+	ssize_t mapped;
 
 	/* Sign extend TTBR1 addresses all the way to avoid warning */
 	if (addr & (1ULL << 48))
@@ -398,10 +398,10 @@ static int _iommu_map_sg(struct kgsl_pagetable *pt,
 
 	mapped = iommu_map_sg(iommu_pt->domain, addr, sg, nents, flags);
 
-	if (mapped == 0) {
+	if (mapped <= 0) {
 		dev_err(device->dev, "map sg err: 0x%016llX, %d, %x, %zd\n",
 			addr, nents, flags, mapped);
-		return  -ENODEV;
+		return mapped ? mapped : -ENODEV;
 	}
 
 	return 0;
@@ -2294,17 +2294,19 @@ static bool kgsl_iommu_addr_in_range(struct kgsl_pagetable *pagetable,
 		uint64_t gpuaddr, uint64_t size)
 {
 	struct kgsl_iommu_pt *pt = pagetable->priv;
+	u64 end = gpuaddr + size;
 
-	if (gpuaddr == 0)
+	/* Make sure we don't wrap around */
+	if (gpuaddr == 0 || end < gpuaddr)
 		return false;
 
-	if (gpuaddr >= pt->va_start && (gpuaddr + size) < pt->va_end)
+	if (gpuaddr >= pt->va_start && end <= pt->va_end)
 		return true;
 
-	if (gpuaddr >= pt->compat_va_start && (gpuaddr + size) < pt->compat_va_end)
+	if (gpuaddr >= pt->compat_va_start && end <= pt->compat_va_end)
 		return true;
 
-	if (gpuaddr >= pt->svm_start && (gpuaddr + size) < pt->svm_end)
+	if (gpuaddr >= pt->svm_start && end <= pt->svm_end)
 		return true;
 
 	return false;
@@ -2371,6 +2373,16 @@ static int iommu_probe_user_context(struct kgsl_device *device,
 		"gfx3d_user");
 	if (ret)
 		return ret;
+
+	/*
+	 * It is problematic if smmu driver does system suspend before consumer
+	 * device (gpu). Create a device_link between kgsl iommu device and gpu
+	 * device to maintain correct suspend order.
+	 */
+	if (!device_link_add(&device->pdev->dev, &iommu->user_context.pdev->dev,
+				DL_FLAG_AUTOREMOVE_CONSUMER))
+		dev_err(&iommu->user_context.pdev->dev,
+				"Unable to create device link to gpu device\n");
 
 	mmu->defaultpagetable = kgsl_mmu_getpagetable(mmu, KGSL_MMU_GLOBAL_PT);
 

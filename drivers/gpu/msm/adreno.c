@@ -1516,6 +1516,8 @@ static void adreno_unbind(struct device *dev)
 
 	kgsl_device_platform_remove(device);
 
+	kgsl_bus_close(device);
+
 	if (of_find_matching_node(dev->of_node, adreno_gmu_match))
 		component_unbind_all(dev, NULL);
 
@@ -3576,8 +3578,15 @@ static void adreno_regulator_disable_poll(struct kgsl_device *device)
 	if (gpudev->regulator_disable_poll)
 		return gpudev->regulator_disable_poll(device);
 
+	/* Set the parent in retention voltage to disable CPR interrupts */
+	kgsl_regulator_set_voltage(device->dev, pwr->gx_gdsc_parent,
+			pwr->gx_gdsc_parent_min_corner);
+
 	if (!kgsl_regulator_disable_wait(pwr->gx_gdsc, 200))
 		dev_err(device->dev, "Regulator vdd is stuck on\n");
+
+	/* Remove the vote for the vdd parent supply */
+	kgsl_regulator_set_voltage(device->dev, pwr->gx_gdsc_parent, 0);
 
 	if (!kgsl_regulator_disable_wait(pwr->cx_gdsc, 200))
 		dev_err(device->dev, "Regulator vddcx is stuck on\n");

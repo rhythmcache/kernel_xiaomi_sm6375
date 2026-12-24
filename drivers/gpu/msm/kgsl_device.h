@@ -461,6 +461,8 @@ struct kgsl_process_private {
 	atomic_t ctxt_count;
 	spinlock_t ctxt_count_lock;
 	atomic64_t frame_count;
+	struct mm_struct *mm;
+	struct mutex private_mutex;
 };
 
 /**
