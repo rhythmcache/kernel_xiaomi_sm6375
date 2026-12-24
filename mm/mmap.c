@@ -290,7 +290,6 @@ out:
 #ifdef CONFIG_DEBUG_VM_RB
 #if defined(CONFIG_DEBUG_VM_MAPLE_TREE)
 extern void mt_validate(struct maple_tree *mt);
-extern void mt_dump(const struct maple_tree *mt);
 
 /* Validate the maple tree */
 static void validate_mm_mt(struct mm_struct *mm)
@@ -329,18 +328,18 @@ static void validate_mm_mt(struct mm_struct *mm)
 			pr_emerg("rb->next = %p %lu - %lu\n", vma->vm_next,
 					vma->vm_next->vm_start, vma->vm_next->vm_end);
 
-			mt_dump(mas.tree);
+			mt_dump(mas.tree, mt_dump_hex);
 			if (vma_mt->vm_end != mas.last + 1) {
 				pr_err("vma: %p vma_mt %lu-%lu\tmt %lu-%lu\n",
 						mm, vma_mt->vm_start, vma_mt->vm_end,
 						mas.index, mas.last);
-				mt_dump(mas.tree);
+				mt_dump(mas.tree, mt_dump_hex);
 			}
 			VM_BUG_ON_MM(vma_mt->vm_end != mas.last + 1, mm);
 			if (vma_mt->vm_start != mas.index) {
 				pr_err("vma: %p vma_mt %p %lu - %lu doesn't match\n",
 						mm, vma_mt, vma_mt->vm_start, vma_mt->vm_end);
-				mt_dump(mas.tree);
+				mt_dump(mas.tree, mt_dump_hex);
 			}
 			VM_BUG_ON_MM(vma_mt->vm_start != mas.index, mm);
 		}
@@ -3318,7 +3317,7 @@ int insert_vm_struct(struct mm_struct *mm, struct vm_area_struct *vma)
 		pr_err("vma : %lu => %lu-%lu\n", (unsigned long)overlap,
 				overlap->vm_start, overlap->vm_end - 1);
 #if defined(CONFIG_DEBUG_VM_MAPLE_TREE)
-		mt_dump(&mm->mm_mt);
+		mt_dump(&mm->mm_mt, mt_dump_hex);
 #endif
 		BUG();
 	}
