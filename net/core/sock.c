@@ -137,6 +137,7 @@
 #include <trace/hooks/net.h>
 
 #include <net/tcp.h>
+#include <linux/udp.h>
 #include <net/busy_poll.h>
 
 static DEFINE_MUTEX(proto_list_mutex);
@@ -892,6 +893,7 @@ set_rcvbuf:
 		 */
 		WRITE_ONCE(sk->sk_rcvbuf,
 			   max_t(int, val * 2, SOCK_MIN_RCVBUF));
+		udp_update_forward_threshold(sk);
 		break;
 
 	case SO_RCVBUFFORCE:

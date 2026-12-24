@@ -91,6 +91,9 @@ struct udp_sock {
 
 	/* This field is dirtied by udp_recvmsg() */
 	int		forward_deficit;
+
+	/* This field follows rcvbuf value, and is touched by udp_recvmsg() */
+	int		forward_threshold;
 };
 
 #define UDP_MAX_SEGMENTS	(1 << 6UL)
@@ -98,6 +101,15 @@ struct udp_sock {
 static inline struct udp_sock *udp_sk(const struct sock *sk)
 {
 	return (struct udp_sock *)sk;
+}
+
+static inline void udp_update_forward_threshold(struct sock *sk)
+{
+	if ((sk->sk_family == AF_INET || sk->sk_family == AF_INET6) &&
+	    sk->sk_type == SOCK_DGRAM &&
+	    (sk->sk_protocol == IPPROTO_UDP ||
+	     sk->sk_protocol == IPPROTO_UDPLITE))
+		WRITE_ONCE(udp_sk(sk)->forward_threshold, sk->sk_rcvbuf >> 2);
 }
 
 static inline void udp_set_no_check6_tx(struct sock *sk, bool val)
