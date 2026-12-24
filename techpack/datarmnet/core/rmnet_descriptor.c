@@ -1102,6 +1102,8 @@ rmnet_frag_segment_coal_data(struct rmnet_frag_descriptor *coal_desc,
 	u16 pkt_len;
 	u8 pkt, total_pkt = 0;
 	u8 nlo;
+	u32 total_data_len = 0;
+	u32 hlen;
 	bool gro = coal_desc->dev->features & NETIF_F_GRO_HW;
 	bool zero_csum = false;
 
@@ -1139,6 +1141,12 @@ rmnet_frag_segment_coal_data(struct rmnet_frag_descriptor *coal_desc,
 		coal_desc->ip_len = iph->ihl * 4;
 		coal_desc->trans_proto = iph->protocol;
 
+		if (coal_desc->ip_len < sizeof(struct iphdr) ||
+		    coal_desc->len < coal_desc->ip_len) {
+			priv->stats.coal.coal_ip_invalid++;
+			return;
+		}
+
 		/* Don't allow coalescing of any packets with IP options */
 		if (iph->ihl != 5)
 			gro = false;
@@ -1167,7 +1175,7 @@ rmnet_frag_segment_coal_data(struct rmnet_frag_descriptor *coal_desc,
 		 * (which should technically not be possible, if the HW
 		 * works as intended...), bail.
 		 */
-		if (ip_len < 0 || frag_off) {
+		if (ip_len < 0 || frag_off || coal_desc->len < ip_len) {
 			priv->stats.coal.coal_ip_invalid++;
 			return;
 		}
@@ -1202,6 +1210,13 @@ rmnet_frag_segment_coal_data(struct rmnet_frag_descriptor *coal_desc,
 			return;
 
 		coal_desc->trans_len = th->doff * 4;
+
+		if (coal_desc->trans_len < sizeof(struct tcphdr) ||
+		    coal_desc->len < coal_desc->ip_len + coal_desc->trans_len) {
+			priv->stats.coal.coal_trans_invalid++;
+			return;
+		}
+
 		priv->stats.coal.coal_tcp++;
 		priv->stats.coal.coal_tcp_bytes += coal_desc->len;
 	} else if (coal_desc->trans_proto == IPPROTO_UDP) {
@@ -1226,12 +1241,21 @@ rmnet_frag_segment_coal_data(struct rmnet_frag_descriptor *coal_desc,
 	coal_desc->hdrs_valid = 1;
 
 	if (rmnet_map_v5_csum_buggy(&coal_hdr) && !zero_csum) {
+		u16 buggy_pkt_len = ntohs(coal_hdr.nl_pairs[0].pkt_len);
+		u32 buggy_hlen = coal_desc->ip_len + coal_desc->trans_len;
+
+		if (buggy_hlen > coal_desc->len ||
+		    buggy_pkt_len <= buggy_hlen ||
+		    buggy_pkt_len > coal_desc->len) {
+			priv->stats.coal.coal_hdr_pkt_err++;
+			return;
+		}
+
 		/* Mark the checksum as valid if it checks out */
 		if (rmnet_frag_validate_csum(coal_desc))
 			coal_desc->csum_valid = true;
 
-		coal_desc->gso_size = ntohs(coal_hdr.nl_pairs[0].pkt_len);
-		coal_desc->gso_size -= coal_desc->ip_len + coal_desc->trans_len;
+		coal_desc->gso_size = buggy_pkt_len - buggy_hlen;
 		coal_desc->gso_segs = coal_hdr.nl_pairs[0].num_packets;
 		list_add_tail(&coal_desc->list, list);
 		return;
@@ -1241,19 +1265,50 @@ rmnet_frag_segment_coal_data(struct rmnet_frag_descriptor *coal_desc,
 	 * no checksum errors, and are allowing GRO. We can just reuse this
 	 * descriptor unchanged.
 	 */
-	if (gro && coal_hdr.num_nlos == 1 && coal_hdr.csum_valid) {
+	if (gro && coal_hdr.num_nlos == 1 && coal_hdr.csum_valid &&
+	    coal_hdr.nl_pairs[0].num_packets) {
+		u16 gro_pkt_len = ntohs(coal_hdr.nl_pairs[0].pkt_len);
+		u32 gro_hlen = coal_desc->ip_len + coal_desc->trans_len;
+
+		if (gro_pkt_len <= gro_hlen ||
+		    gro_hlen + (u32)(gro_pkt_len - gro_hlen) *
+		    coal_hdr.nl_pairs[0].num_packets > coal_desc->len) {
+			priv->stats.coal.coal_hdr_pkt_err++;
+			return;
+		}
+
 		coal_desc->csum_valid = true;
-		coal_desc->gso_size = ntohs(coal_hdr.nl_pairs[0].pkt_len);
-		coal_desc->gso_size -= coal_desc->ip_len + coal_desc->trans_len;
+		coal_desc->gso_size = gro_pkt_len - gro_hlen;
 		coal_desc->gso_segs = coal_hdr.nl_pairs[0].num_packets;
 		list_add_tail(&coal_desc->list, list);
 		return;
 	}
 
+	/* Validate every NLO before delivering any packet. */
+	hlen = coal_desc->ip_len + coal_desc->trans_len;
+	for (nlo = 0; nlo < coal_hdr.num_nlos; nlo++) {
+		u8 num_packets = coal_hdr.nl_pairs[nlo].num_packets;
+
+		if (!num_packets)
+			continue;
+
+		pkt_len = ntohs(coal_hdr.nl_pairs[nlo].pkt_len);
+		if (pkt_len <= hlen) {
+			priv->stats.coal.coal_hdr_pkt_err++;
+			return;
+		}
+		pkt_len -= hlen;
+
+		total_data_len += (u32)pkt_len * num_packets;
+		if (hlen + total_data_len > coal_desc->len) {
+			priv->stats.coal.coal_hdr_pkt_err++;
+			return;
+		}
+	}
+
 	/* Segment the coalesced descriptor into new packets */
 	for (nlo = 0; nlo < coal_hdr.num_nlos; nlo++) {
-		pkt_len = ntohs(coal_hdr.nl_pairs[nlo].pkt_len);
-		pkt_len -= coal_desc->ip_len + coal_desc->trans_len;
+		pkt_len = ntohs(coal_hdr.nl_pairs[nlo].pkt_len) - hlen;
 		coal_desc->gso_size = pkt_len;
 		for (pkt = 0; pkt < coal_hdr.nl_pairs[nlo].num_packets;
 		     pkt++, total_pkt++, nlo_err_mask >>= 1) {

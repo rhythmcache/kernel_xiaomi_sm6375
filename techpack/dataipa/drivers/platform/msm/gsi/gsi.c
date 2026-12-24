@@ -1714,8 +1714,10 @@ static int gsi_cleanup_xfer_user_data(unsigned long chan_hdl,
 			rp_idx = gsi_find_idx_from_addr(&ctx->ring,
 				ctx->ring.rp_local);
 			WARN_ON(!ctx->user_data[rp_idx].valid);
-			cleanup_cb(ctx->props.chan_user_data,
-				ctx->user_data[rp_idx].p);
+			if (ctx->user_data[rp_idx].valid) {
+				cleanup_cb(ctx->props.chan_user_data,
+					ctx->user_data[rp_idx].p);
+			}
 			gsi_incr_ring_rp(&ctx->ring);
 		}
 	}

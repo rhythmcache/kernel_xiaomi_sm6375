@@ -559,8 +559,10 @@ void ipa3_interrupts_destroy(u32 ipa_irq, struct device *ipa_dev)
 		disable_irq_wake(ipa_irq);
 		free_irq(ipa_irq, ipa_dev);
 	}
-	destroy_workqueue(ipa_interrupt_wq);
-	ipa_interrupt_wq = NULL;
+	if (ipa_interrupt_wq) {
+		destroy_workqueue(ipa_interrupt_wq);
+		ipa_interrupt_wq = NULL;
+	}
 }
 
 /**

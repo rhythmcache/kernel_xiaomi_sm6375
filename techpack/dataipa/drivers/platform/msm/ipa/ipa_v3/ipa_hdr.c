@@ -51,6 +51,14 @@ alloc:
 			link) {
 		if (entry->is_hdr_proc_ctx)
 			continue;
+		/* Safety check for pointer and header length to avoid dangerous overflow in HW */
+		if (unlikely(!entry->offset_entry ||
+			entry->hdr_len > ipa_hdr_bin_sz[IPA_HDR_BIN_MAX - 1])) {
+			IPAERR_RL("Invalid hdr entry\n");
+			dma_free_coherent(ipa3_ctx->pdev, mem->size,
+					  mem->base, mem->phys_base);
+			return -EINVAL;
+		}
 		IPADBG_LOW("hdr of len %d ofst=%d\n", entry->hdr_len,
 				entry->offset_entry->offset);
 		ipahal_cp_hdr_to_hw_buff(mem->base, entry->offset_entry->offset,
