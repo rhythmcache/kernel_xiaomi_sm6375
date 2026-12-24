@@ -2888,7 +2888,7 @@ int __do_munmap(struct mm_struct *mm, unsigned long start, size_t len,
 	}
 	vma = __vma_next(mm, prev);
 
-	mas_set_range(&mas, start, end - 1);
+	mas_set_range(&mas, vma->vm_start, end - 1);
 	if (mas_preallocate(&mas, NULL, GFP_KERNEL))
 		return -ENOMEM;
 
