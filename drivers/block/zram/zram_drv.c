@@ -36,6 +36,7 @@
 #include <linux/wait_bit.h>
 
 #include "zram_drv.h"
+#include "zram_ioctl.h"
 
 static DEFINE_IDR(zram_index_idr);
 /* idr index must be protected */
@@ -73,11 +74,6 @@ static void zram_slot_lock(struct zram *zram, u32 index)
 static void zram_slot_unlock(struct zram *zram, u32 index)
 {
 	clear_and_wake_up_bit(ZRAM_LOCK, &zram->table[index].flags);
-}
-
-static inline bool init_done(struct zram *zram)
-{
-	return zram->disksize;
 }
 
 static inline struct zram *dev_to_zram(struct device *dev)
@@ -740,6 +736,12 @@ struct zram_wb_req {
 	struct list_head entry;
 };
 
+struct zram_prefetch_ctl {
+	atomic_t num_inflight;
+	atomic64_t processed_bytes;
+	struct completion done;
+};
+
 struct zram_rb_req {
 	struct zram *zram;
 	u32 index;
@@ -747,6 +749,7 @@ struct zram_rb_req {
 	struct page *page;
 	struct bio *bio;
 	struct bio *parent;
+	struct zram_prefetch_ctl *pf_ctl;
 	struct work_struct work;
 	int error;
 };
@@ -1043,6 +1046,10 @@ int zram_writeback_slots(struct zram *zram,
 		    !zram_test_flag(zram, index, ZRAM_PP_SLOT))
 			goto next;
 
+		/* Reuse the blk_idx if it is found in the prefetch cache. */
+		if (zram_prefetch_cache_reuse(zram, index) == 0)
+			goto next;
+
 		if (zram->compressed_wb)
 			err = zram_read_from_zspool_raw(zram, req->page, index);
 		else
@@ -1100,6 +1107,333 @@ next:
 #define IDLE_WRITEBACK			(1 << 1)
 #define INCOMPRESSIBLE_WRITEBACK	(1 << 2)
 
+#if IS_ENABLED(CONFIG_ZRAM_ANDROID_IOCTL)
+static int zram_prefetch_cache_pop(struct zram *zram, u32 index,
+				   unsigned long *blk_idx)
+{
+	void *val;
+
+	val = xa_erase(&zram->prefetch_cache, index);
+
+	if (!xa_is_value(val))
+		return -EINVAL;
+
+	*blk_idx = xa_to_value(val);
+	return 0;
+}
+
+void zram_prefetch_cache_init(struct zram *zram)
+{
+	xa_init(&zram->prefetch_cache);
+}
+
+void zram_prefetch_cache_destroy(struct zram *zram)
+{
+	xa_destroy(&zram->prefetch_cache);
+}
+
+bool zram_prefetch_cache_exist(struct zram *zram, u32 index)
+{
+	return xa_load(&zram->prefetch_cache, index) != NULL;
+}
+
+/* Return 1 on successful insertion, 0 when unsupported, and < 0 on error. */
+int zram_prefetch_cache_store(struct zram *zram, u32 index,
+			      unsigned long blk_idx)
+{
+	void *old_val;
+
+	old_val = xa_store(&zram->prefetch_cache, index, xa_mk_value(blk_idx),
+			   GFP_NOIO | __GFP_NOWARN);
+
+	return xa_is_err(old_val) ? xa_err(old_val) : 1;
+}
+
+/*
+ * If the slot was prefetched and is going to writeback again, we can reuse the
+ * blk_idx in prefetch_cache to reduce the extra write operations.
+ */
+int zram_prefetch_cache_reuse(struct zram *zram, u32 index)
+{
+	unsigned long blk_idx;
+	int err;
+
+	err = zram_prefetch_cache_pop(zram, index, &blk_idx);
+	if (err)
+		return err;
+
+	zram_clear_flag(zram, index, ZRAM_IDLE);
+	if (zram_test_flag(zram, index, ZRAM_HUGE))
+		atomic64_dec(&zram->stats.huge_pages);
+	atomic64_sub(zram_get_obj_size(zram, index),
+		     &zram->stats.compr_data_size);
+	zs_free(zram->mem_pool, zram_get_handle(zram, index));
+	zram_set_element(zram, index, blk_idx);
+	zram_set_flag(zram, index, ZRAM_WB);
+
+	return 0;
+}
+
+int zram_prefetch_cache_drop(struct zram *zram, u32 index)
+{
+	unsigned long blk_idx;
+	int err;
+
+	err = zram_prefetch_cache_pop(zram, index, &blk_idx);
+	if (!err)
+		free_block_bdev(zram, blk_idx);
+
+	return err;
+}
+#endif
+
+static int zram_populate_table(struct zram *zram, struct page *page, u32 index)
+{
+	unsigned long handle;
+	unsigned long blk_idx;
+	unsigned long alloced_pages;
+	void *src, *dst;
+	u32 size;
+	int err;
+
+	zram_slot_lock(zram, index);
+	/*
+	 * We release slot lock during zram_prefetch_slots, so slot can be
+	 * changed via zram_free_page(). To avoid the race, check ZRAM_WB again.
+	 */
+	if (!zram_test_flag(zram, index, ZRAM_WB)) {
+		zram_slot_unlock(zram, index);
+		return -EIO;
+	}
+
+	size = zram_get_obj_size(zram, index);
+	blk_idx = zram_get_element(zram, index);
+
+	handle = zs_malloc(zram->mem_pool, size,
+			   GFP_NOIO | __GFP_NOWARN | __GFP_HIGHMEM |
+			   __GFP_MOVABLE);
+	if (!handle) {
+		zram_slot_unlock(zram, index);
+		return -ENOMEM;
+	}
+
+	alloced_pages = zs_get_total_pages(zram->mem_pool);
+	update_used_max(zram, alloced_pages);
+	if (zram->limit_pages && alloced_pages > zram->limit_pages) {
+		zram_slot_unlock(zram, index);
+		zs_free(zram->mem_pool, handle);
+		return -ENOMEM;
+	}
+
+	dst = zs_map_object(zram->mem_pool, handle, ZS_MM_WO);
+	src = kmap_atomic(page);
+	memcpy(dst, src, size);
+	kunmap_atomic(src);
+	zs_unmap_object(zram->mem_pool, handle);
+
+	/*
+	 * Retain blk_idx here and defer its release until
+	 * swap_slot_free_notify is triggered.
+	 */
+	err = zram_prefetch_cache_store(zram, index, blk_idx);
+	if (err < 0) {
+		zram_slot_unlock(zram, index);
+		zs_free(zram->mem_pool, handle);
+		return err;
+	} else if (err == 0) {
+		free_block_bdev(zram, blk_idx);
+	}
+
+	zram_clear_flag(zram, index, ZRAM_WB);
+	zram_set_handle(zram, index, handle);
+	atomic64_add(size, &zram->stats.compr_data_size);
+	if (zram_test_flag(zram, index, ZRAM_HUGE))
+		atomic64_inc(&zram->stats.huge_pages);
+	zram_slot_unlock(zram, index);
+
+	return 0;
+}
+
+static inline void zram_prefetch_dec_and_wake(struct zram_prefetch_ctl *pf_ctl)
+{
+	if (atomic_dec_and_test(&pf_ctl->num_inflight))
+		complete(&pf_ctl->done);
+}
+
+static void zram_deferred_prefetch(struct work_struct *w)
+{
+	struct zram_rb_req *req = container_of(w, struct zram_rb_req, work);
+	struct page *page = bio_first_page_all(req->bio);
+	struct zram *zram = req->zram;
+	u32 index = req->index;
+
+	if (zram_populate_table(zram, page, index) == 0)
+		atomic64_add(PAGE_SIZE, &req->pf_ctl->processed_bytes);
+
+	__free_page(page);
+	bio_put(req->bio);
+	zram_prefetch_dec_and_wake(req->pf_ctl);
+	kfree(req);
+}
+
+static void zram_prefetch_read_endio(struct bio *bio)
+{
+	struct zram_rb_req *req = bio->bi_private;
+	struct page *page = bio_first_page_all(bio);
+
+	if (bio->bi_status) {
+		zram_prefetch_dec_and_wake(req->pf_ctl);
+		__free_page(page);
+		bio_put(bio);
+		kfree(req);
+		return;
+	}
+
+	/*
+	 * Prefetch bdev page to zsmalloc pool is sleepable.
+	 * We need to defer it to a preemptible context.
+	 */
+	INIT_WORK(&req->work, zram_deferred_prefetch);
+	queue_work(system_highpri_wq, &req->work);
+}
+
+static int zram_prefetch_from_bdev(struct zram *zram, struct page *page,
+				   u32 index, unsigned long blk_idx,
+				   struct zram_prefetch_ctl *pf_ctl)
+{
+	struct zram_rb_req *req;
+	struct bio *bio;
+
+	req = kmalloc(sizeof(*req), GFP_KERNEL);
+	if (!req)
+		return -ENOMEM;
+
+	bio = bio_alloc(GFP_KERNEL, 1);
+	if (!bio) {
+		kfree(req);
+		return -ENOMEM;
+	}
+
+	atomic64_inc(&zram->stats.bd_reads);
+
+	req->zram = zram;
+	req->index = index;
+	req->blk_idx = blk_idx;
+	req->bio = bio;
+	req->pf_ctl = pf_ctl;
+
+	bio->bi_iter.bi_sector = blk_idx * (PAGE_SIZE >> 9);
+	bio_set_dev(bio, zram->bdev);
+	bio->bi_opf = REQ_OP_READ;
+	bio->bi_private = req;
+	bio->bi_end_io = zram_prefetch_read_endio;
+
+	__bio_add_page(bio, page, PAGE_SIZE, 0);
+	atomic_inc(&pf_ctl->num_inflight);
+	submit_bio(bio);
+
+	return 0;
+}
+
+static void zram_prefetch_drain(struct zram_prefetch_ctl *pf_ctl)
+{
+	if (!atomic_dec_and_test(&pf_ctl->num_inflight))
+		wait_for_completion(&pf_ctl->done);
+}
+
+int zram_prefetch_slots(struct zram *zram, struct zram_pp_ctl *ctl,
+			u64 *read_bytes)
+{
+	struct zram_pp_slot *pps;
+	struct zram_prefetch_ctl pf_ctl;
+	int ret = 0;
+	u32 index = 0;
+	u32 queued = 0;
+	unsigned long blk_idx;
+	struct page *page = NULL;
+	struct blk_plug plug;
+
+	atomic_set(&pf_ctl.num_inflight, 1);
+	atomic64_set(&pf_ctl.processed_bytes, 0);
+	init_completion(&pf_ctl.done);
+
+	blk_start_plug(&plug);
+	while ((pps = select_pp_slot(ctl))) {
+		index = pps->index;
+		zram_slot_lock(zram, index);
+
+		if (!zram_test_flag(zram, index, ZRAM_PP_SLOT))
+			goto unlock_next;
+		if (!zram_test_flag(zram, index, ZRAM_WB))
+			goto unlock_next;
+
+		blk_idx = zram_get_element(zram, index);
+		zram_slot_unlock(zram, index);
+
+		if (!page) {
+			page = alloc_page(GFP_KERNEL);
+			if (!page) {
+				ret = -ENOMEM;
+				break;
+			}
+		}
+
+		/* Read the page from backing device and restore to zram */
+		ret = zram_prefetch_from_bdev(zram, page, index, blk_idx,
+					      &pf_ctl);
+		if (ret)
+			break;
+
+		page = NULL;
+		release_pp_slot(zram, pps);
+		if (++queued == zram->wb_batch_size) {
+			zram_prefetch_drain(&pf_ctl);
+			reinit_completion(&pf_ctl.done);
+			atomic_set(&pf_ctl.num_inflight, 1);
+			queued = 0;
+		}
+		cond_resched();
+		continue;
+
+unlock_next:
+		zram_slot_unlock(zram, index);
+		release_pp_slot(zram, pps);
+	}
+
+	blk_finish_plug(&plug);
+
+	if (page)
+		__free_page(page);
+
+	zram_prefetch_drain(&pf_ctl);
+	*read_bytes = atomic64_read(&pf_ctl.processed_bytes);
+	return ret;
+}
+
+int scan_slot_for_prefetch(struct zram *zram, unsigned long index,
+			   struct zram_pp_ctl *ctl)
+{
+	struct zram_pp_slot *pps;
+
+	pps = kmalloc(sizeof(*pps), GFP_NOIO | __GFP_NOWARN);
+	if (!pps)
+		return -ENOMEM;
+
+	zram_slot_lock(zram, index);
+	if (!zram_allocated(zram, index) ||
+	    !zram_test_flag(zram, index, ZRAM_WB) ||
+	    zram_test_flag(zram, index, ZRAM_PP_SLOT)) {
+		zram_slot_unlock(zram, index);
+		kfree(pps);
+		return 0;
+	}
+
+	place_pp_slot(zram, ctl, pps, index);
+	zram_slot_unlock(zram, index);
+
+	return 0;
+}
+
 int scan_slots_for_writeback(struct zram *zram, u32 mode,
 			     unsigned long lo, unsigned long hi,
 			     struct zram_pp_ctl *ctl)
@@ -1154,7 +1488,8 @@ static int decompress_bdev_page(struct zram *zram, struct page *page, u32 index)
 	void *src, *dst;
 
 	zram_slot_lock(zram, index);
-	if (!zram_test_flag(zram, index, ZRAM_WB)) {
+	if (!zram_test_flag(zram, index, ZRAM_WB) &&
+	    !zram_prefetch_cache_exist(zram, index)) {
 		zram_slot_unlock(zram, index);
 		dst = kmap_atomic(page);
 		memset(dst, 0, PAGE_SIZE);
@@ -1802,8 +2137,10 @@ static void zram_meta_free(struct zram *zram, u64 disksize)
 	size_t index;
 
 	/* Free all pages that are still in this zram device */
-	for (index = 0; index < num_pages; index++)
+	for (index = 0; index < num_pages; index++) {
+		zram_prefetch_cache_drop(zram, index);
 		zram_free_page(zram, index);
+	}
 
 	zs_destroy_pool(zram->mem_pool);
 	vfree(zram->table);
@@ -1946,11 +2283,12 @@ static int __zram_bvec_read(struct zram *zram, struct page *page, u32 index,
 
 	zram_slot_lock(zram, index);
 	if (zram_test_flag(zram, index, ZRAM_WB)) {
+		unsigned long blk_idx = zram_get_element(zram, index);
+
 		zram_slot_unlock(zram, index);
 
-		return read_from_bdev(zram, page, index,
-				zram_get_element(zram, index),
-				bio, partial_io);
+		return read_from_bdev(zram, page, index, blk_idx,
+				      bio, partial_io);
 	}
 
 	ret = zram_read_from_zspool(zram, page, index);
@@ -2094,6 +2432,7 @@ out:
 	 * before overwriting unused sectors.
 	 */
 	zram_slot_lock(zram, index);
+	zram_prefetch_cache_drop(zram, index);
 	zram_free_page(zram, index);
 
 	if (comp_len == PAGE_SIZE) {
@@ -2186,6 +2525,7 @@ static void zram_bio_discard(struct zram *zram, u32 index,
 
 	while (n >= PAGE_SIZE) {
 		zram_slot_lock(zram, index);
+		zram_prefetch_cache_drop(zram, index);
 		zram_free_page(zram, index);
 		zram_slot_unlock(zram, index);
 		atomic64_inc(&zram->stats.notify_free);
@@ -2314,6 +2654,7 @@ static void zram_slot_free_notify(struct block_device *bdev,
 		return;
 	}
 
+	zram_prefetch_cache_drop(zram, index);
 	zram_free_page(zram, index);
 	zram_slot_unlock(zram, index);
 }
@@ -2505,6 +2846,7 @@ static int zram_recompress(struct zram *zram, u32 index, struct page *page,
 
 	zs_unmap_object(zram->mem_pool, handle_new);
 
+	zram_prefetch_cache_drop(zram, index);
 	zram_free_page(zram, index);
 	zram_set_handle(zram, index, handle_new);
 	zram_set_obj_size(zram, index, comp_len_new);
@@ -2687,6 +3029,7 @@ static void zram_reset_device(struct zram *zram)
 	zram_destroy_comps(zram);
 	memset(&zram->stats, 0, sizeof(zram->stats));
 	reset_bdev(zram);
+	zram_prefetch_cache_destroy(zram);
 
 	comp_algorithm_set(zram, ZRAM_PRIMARY_COMP, default_compressor);
 	up_write(&zram->init_lock);
@@ -2812,6 +3155,7 @@ static int zram_open(struct block_device *bdev, fmode_t mode)
 
 static const struct block_device_operations zram_devops = {
 	.open = zram_open,
+	.ioctl = zram_ioctl,
 	.swap_slot_free_notify = zram_slot_free_notify,
 	.rw_page = zram_rw_page,
 	.owner = THIS_MODULE
@@ -2903,6 +3247,7 @@ static int zram_add(void)
 	zram->compressed_wb = false;
 	zram->wb_batch_size = 32;
 #endif
+	zram_prefetch_cache_init(zram);
 	queue = blk_alloc_queue(GFP_KERNEL);
 	if (!queue) {
 		pr_err("Error allocating disk queue for device %d\n",
