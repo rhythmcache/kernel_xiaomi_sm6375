@@ -1,30 +1,142 @@
-# Vector Kernel for POCO X4 Pro 5G / Redmi Note 11 Pro 5G (`veux` / `peux`)
+# How do I submit patches to Android Common Kernels
 
-Linux `5.4.302` kernel for Qualcomm Snapdragon 695 (`sm6375` / `blair`), forked from [positron kernel](https://github.com/dereference23/kernel_xiaomi_sm6375.git).
+1. BEST: Make all of your changes to upstream Linux. If appropriate, backport to the stable releases.
+   These patches will be merged automatically in the corresponding common kernels. If the patch is already
+   in upstream Linux, post a backport of the patch that conforms to the patch requirements below.
 
-## Backports
+2. LESS GOOD: Develop your patches out-of-tree (from an upstream Linux point-of-view). Unless these are
+   fixing an Android-specific bug, these are very unlikely to be accepted unless they have been
+   coordinated with kernel-team@android.com. If you want to proceed, post a patch that conforms to the
+   patch requirements below.
 
-- **[MGLRU](https://docs.kernel.org/admin-guide/mm/multigen_lru.html)** — Multi-Gen LRU page reclamation enabled by default
-- **[Maple Tree](https://docs.kernel.org/core-api/maple_tree.html)** — RCU-safe VMA tree backport
-- **[Speculative Page Faults (SPF)](https://lwn.net/Articles/752572/)** — Lockless page fault handling adapted for Maple Tree
-- **[Lazy RCU](https://lwn.net/Articles/912028/)** — `CONFIG_RCU_LAZY` with `rcu_nocbs=0-7` and upstream `kvfree_rcu` / RCU backports
-- **[ZRAM Multi-Compression](https://docs.kernel.org/admin-guide/blockdev/zram.html#multi-compression-streams)** & **[ZSTD v1.5.7](https://github.com/facebook/zstd/releases/tag/v1.5.7)** — Backported from `android15-6.6`
-- **[Swappiness 0–200](https://docs.kernel.org/admin-guide/sysctl/vm.html#swappiness)** — Extended `vm.swappiness` & `memory.swappiness` range
-- **[F2FS](https://docs.kernel.org/filesystems/f2fs.html)** — Upstream backports including `lookup_mode=perf` and idle-class background GC (`SCHED_IDLE` / `IOPRIO_CLASS_IDLE`)
-- **[TCP BBRv3](https://github.com/google/bbr)** — Default TCP congestion control algorithm
-- **[LZ4](https://github.com/lz4/lz4) & ARM64 String Routines** — Upgraded LZ4 with ARM64 NEON optimizations and backported ARM64 string functions
+# Common Kernel patch requirements
 
-_Along with many other fixes, optimizations, and subsystem updates backported from upstream Linux, [ACK](https://source.android.com/docs/core/architecture/kernel/android-common), and CAF/CLO._
+- All patches must conform to the Linux kernel coding standards and pass `script/checkpatch.pl`
+- Patches shall not break gki_defconfig or allmodconfig builds for arm, arm64, x86, x86_64 architectures
+(see  https://source.android.com/setup/build/building-kernels)
+- If the patch is not merged from an upstream branch, the subject must be tagged with the type of patch:
+`UPSTREAM:`, `BACKPORT:`, `FROMGIT:`, `FROMLIST:`, or `ANDROID:`.
+- All patches must have a `Change-Id:` tag (see https://gerrit-review.googlesource.com/Documentation/user-changeid.html)
+- If an Android bug has been assigned, there must be a `Bug:` tag.
+- All patches must have a `Signed-off-by:` tag by the author and the submitter
 
-## Features & Changes
+Additional requirements are listed below based on patch type
 
-- **Silver Cluster 691.2 MHz Voltage-Optimal Floor** — Default Silver (`policy0`) minimum frequency set to `691.2 MHz` across all governors at the flat `568 mV` voltage knee point (overridable via `scaling_min_freq`), alongside unlocked `blair.dtsi` Silver/Gold OPP filters
-- **Charging & Thermal Controls** ([`Documentation/vector.md`](Documentation/vector.md)) — Charge limiter, bypass charging, USB ICL override, and vendor charging/CPU/GPU/backlight thermal bypass enabled by default with battery and skin temperature safety trips
-- **[NoMount](https://github.com/maxsteeel/nomount)** — Integrated VFS path redirection subsystem (`CONFIG_NOMOUNT=y`)
-- **Root (`-KSU` builds)** — [SukiSU Nova](https://github.com/SukiSU-Nova/SukiSU-Nova), [SUSFS](https://gitlab.com/simonpunk/susfs4ksu) (full feature support), and [KernelPatch (KPM)](https://github.com/bmax121/KernelPatch)
-- **Compiler Tuning** — Built with `-march=armv8.2-a -mtune=cortex-a55`
-- **Flashing & Companion App** — Universal dual-installer zip and Vector Link companion app
+## Requirements for backports from mainline Linux: `UPSTREAM:`, `BACKPORT:`
+
+- If the patch is a cherry-pick from Linux mainline with no changes at all
+    - tag the patch subject with `UPSTREAM:`.
+    - add upstream commit information with a `(cherry-picked from ...)` line
+    - Example:
+        - if the upstream commit message is
+```
+        important patch from upstream
+
+        This is the detailed description of the important patch
+
+        Signed-off-by: Fred Jones <fred.jones@foo.org>
+```
+        - then Joe Smith would upload the patch for the common kernel as
+```
+        UPSTREAM: important patch from upstream
+
+        This is the detailed description of the important patch
+
+        Signed-off-by: Fred Jones <fred.jones@foo.org>
+
+        Bug: 135791357
+        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
+        (cherry-picked from c31e73121f4c1ec41143423ac6ce3ce6dafdcec1)
+        Signed-off-by: Joe Smith <joe.smith@foo.org>
+```
+
+- If the patch requires any changes from the upstream version, tag the patch with `BACKPORT:`
+instead of `UPSTREAM:`.
+    - use the same tags as `UPSTREAM:`
+    - add comments about the changes under the `(cherry-picked from ...)` line
+    - Example:
+```
+        BACKPORT: important patch from upstream
+
+        This is the detailed description of the important patch
+
+        Signed-off-by: Fred Jones <fred.jones@foo.org>
+
+        Bug: 135791357
+        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
+        (cherry-picked from c31e73121f4c1ec41143423ac6ce3ce6dafdcec1)
+        [ Resolved minor conflict in drivers/foo/bar.c ]
+        Signed-off-by: Joe Smith <joe.smith@foo.org>
+```
+
+## Requirements for other backports: `FROMGIT:`, `FROMLIST:`,
+
+- If the patch has been merged into an upstream maintainer tree, but has not yet
+been merged into Linux mainline
+    - tag the patch subject with `FROMGIT:`
+    - add info on where the patch came from as `(cherry picked from commit <sha1> <repo> <branch>)`. This
+must be a stable maintainer branch (not rebased, so don't use `linux-next` for example).
+    - if changes were required, use `BACKPORT: FROMGIT:`
+    - Example:
+        - if the commit message in the maintainer tree is
+```
+        important patch from upstream
+
+        This is the detailed description of the important patch
+
+        Signed-off-by: Fred Jones <fred.jones@foo.org>
+```
+        - then Joe Smith would upload the patch for the common kernel as
+```
+        FROMGIT: important patch from upstream
+
+        This is the detailed description of the important patch
+
+        Signed-off-by: Fred Jones <fred.jones@foo.org>
+
+        Bug: 135791357
+        (cherry picked from commit 878a2fd9de10b03d11d2f622250285c7e63deace
+         https://git.kernel.org/pub/scm/linux/kernel/git/foo/bar.git test-branch)
+        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
+        Signed-off-by: Joe Smith <joe.smith@foo.org>
+```
 
 
+- If the patch has been submitted to LKML, but not accepted into any maintainer tree
+    - tag the patch subject with `FROMLIST:`
+    - add a `Link:` tag with a link to the submittal on lore.kernel.org
+    - if changes were required, use `BACKPORT: FROMLIST:`
+    - Example:
+```
+        FROMLIST: important patch from upstream
 
-.
+        This is the detailed description of the important patch
+
+        Signed-off-by: Fred Jones <fred.jones@foo.org>
+
+        Bug: 135791357
+        Link: https://lore.kernel.org/lkml/20190619171517.GA17557@someone.com/
+        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
+        Signed-off-by: Joe Smith <joe.smith@foo.org>
+```
+
+## Requirements for Android-specific patches: `ANDROID:`
+
+- If the patch is fixing a bug to Android-specific code
+    - tag the patch subject with `ANDROID:`
+    - add a `Fixes:` tag that cites the patch with the bug
+    - Example:
+```
+        ANDROID: fix android-specific bug in foobar.c
+
+        This is the detailed description of the important fix
+
+        Fixes: 1234abcd2468 ("foobar: add cool feature")
+        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
+        Signed-off-by: Joe Smith <joe.smith@foo.org>
+```
+
+- If the patch is a new feature
+    - tag the patch subject with `ANDROID:`
+    - add a `Bug:` tag with the Android bug (required for android-specific features)
+
