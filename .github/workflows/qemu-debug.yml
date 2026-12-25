@@ -93,7 +93,8 @@ jobs:
           {
             for opt in SERIAL_AMBA_PL011 SERIAL_AMBA_PL011_CONSOLE BLK_DEV_INITRD \
               DEVTMPFS VIRTIO_MMIO VIRTIO_BLK MEMCG USERFAULTFD BPF_SYSCALL \
-              DMABUF_HEAPS DMABUF_HEAPS_SYSTEM LRU_GEN LRU_GEN_ENABLED PER_VMA_LOCK; do
+              DMABUF_HEAPS DMABUF_HEAPS_SYSTEM LRU_GEN LRU_GEN_ENABLED PER_VMA_LOCK \
+              ZRAM ZRAM_WRITEBACK ZRAM_MULTI_COMP ZRAM_ANDROID_IOCTL; do
               grep -q "^CONFIG_${opt}=y" out-qemu/.config || { echo "DROPPED: $opt"; exit 1; }
             done
             for opt in LTO_CLANG CFI_CLANG; do
@@ -139,6 +140,7 @@ jobs:
             ls -lh artifacts/Image
           fi
           find out-qemu -name '*.ko' -exec cp {} artifacts/modules/ \; || true
+          cp tests/zram_ioctl_test.c artifacts/zram_ioctl_test.c
           ls -lh artifacts/modules/
 
       - name: Upload build outputs
@@ -157,7 +159,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [mm, f2fs, torture, net, selftest]
+        suite: [mm, f2fs, torture, net, selftest, zram]
 
     steps:
       - name: Download kernel artifacts
@@ -189,6 +191,10 @@ jobs:
           sudo tar -xzf minirootfs.tar.gz -C rootfs
           sudo cp /etc/resolv.conf rootfs/etc/resolv.conf
           sudo chroot rootfs /bin/sh -c "apk add --no-cache stress-ng f2fs-tools e2fsprogs util-linux iproute2"
+          if [ "${{ matrix.suite }}" = "zram" ]; then
+            sudo cp artifacts/zram_ioctl_test.c rootfs/tmp/zram_ioctl_test.c
+            sudo chroot rootfs /bin/sh -c "apk add --no-cache gcc musl-dev linux-headers && gcc -O2 -Wall -Werror -pthread /tmp/zram_ioctl_test.c -o /usr/local/bin/zram_ioctl_test && apk del gcc musl-dev linux-headers && rm -f /tmp/zram_ioctl_test.c"
+          fi
           sudo rm -f rootfs/etc/resolv.conf
 
           if ls artifacts/modules/*.ko >/dev/null 2>&1; then
@@ -310,6 +316,44 @@ jobs:
               if [ "$RC" -eq 0 ] && [ -f /lib/modules/test_maple_tree.ko ]; then
                 insmod /lib/modules/test_maple_tree.ko || RC=$?
                 rmmod test_maple_tree 2>/dev/null || true
+              fi
+              ;;
+            zram)
+              if [ ! -e /dev/zram0 ] || [ ! -b /dev/vdb ]; then
+                echo "Missing /dev/zram0 or /dev/vdb"
+                RC=2
+              else
+                echo 1 > /sys/block/zram0/compressed_writeback || RC=$?
+                [ "$(cat /sys/block/zram0/compressed_writeback)" = "1" ] || RC=1
+                echo /dev/vdb > /sys/block/zram0/backing_dev || RC=$?
+                echo 134217728 > /sys/block/zram0/disksize || RC=$?
+                # Must fail with EBUSY once initialized
+                if (echo 0 > /sys/block/zram0/compressed_writeback) 2>/dev/null; then
+                  echo "compressed_writeback unexpectedly succeeded after disksize"
+                  RC=1
+                fi
+                mkswap /dev/zram0 || RC=$?
+                swapon /dev/zram0 || RC=$?
+                if [ "$RC" -eq 0 ]; then
+                  /usr/local/bin/zram_ioctl_test /dev/zram0 32 30 || RC=$?
+                fi
+                cat /sys/block/zram0/bd_stat || true
+                cat /sys/block/zram0/mm_stat || true
+                swapoff /dev/zram0 || RC=$?
+                echo 1 > /sys/block/zram0/reset || RC=$?
+
+                # Uncompressed writeback regression check
+                if [ "$RC" -eq 0 ]; then
+                  echo 0 > /sys/block/zram0/compressed_writeback || RC=$?
+                  echo /dev/vdb > /sys/block/zram0/backing_dev || RC=$?
+                  echo 67108864 > /sys/block/zram0/disksize || RC=$?
+                  mkswap /dev/zram0 && swapon /dev/zram0 || RC=$?
+                  stress-ng --vm 1 --vm-bytes 32M --timeout 15s --metrics-brief || RC=$?
+                  echo all > /sys/block/zram0/idle || RC=$?
+                  echo idle > /sys/block/zram0/writeback || RC=$?
+                  swapoff /dev/zram0 || RC=$?
+                  echo 1 > /sys/block/zram0/reset || RC=$?
+                fi
               fi
               ;;
             *)
