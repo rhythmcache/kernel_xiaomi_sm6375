@@ -553,9 +553,22 @@ if [ -f banner ]; then
   ui_print " " " ";
 fi;
 
-ui_print "Vector Kernel By THIS COLD BLUE SKY";
+vk() { ui_print "$1"; sleep 0.12; }
+
+vector_banner() {
+  vk " "
+  vk '__     _______ ____ _____ ___  ____'
+  vk '\ \   / / ____/ ___|_   _/ _ \|  _ \'
+  vk ' \ \ / /|  _|| |     | || | | | |_) |'
+  vk '  \ V / | |__| |___  | || |_| |  _ <'
+  vk '   \_/  |_____\____| |_| \___/|_| \_\'
+  vk " "
+  vk '        >>--  K E R N E L  -->'
+  vk " "
+}
+
+vector_banner;
 KERNEL_STRING="$(file_getprop anykernel.sh kernel.string)";
-ui_print "$KERNEL_STRING";
 if [ -f version ]; then
   ui_print " ";
   ui_printfile version;
