@@ -233,10 +233,6 @@ jobs:
               if [ "$RC" -eq 0 ]; then
                 stress-ng --fork 4 --vfork 2 --exec 2 \
                   --timeout 60s --metrics-brief || RC=$?
-                # Combined zram + ioctl + hotplug + recompression stress suite
-                if [ "$RC" -eq 0 ]; then
-                  /usr/local/bin/zram_stress.sh /usr/local/bin/zram_ioctl_test /dev/vdb || RC=$?
-                fi
               fi
               ;;
             f2fs)
@@ -254,10 +250,6 @@ jobs:
               fi
               if [ "$RC" -eq 0 ]; then
                 fsck.f2fs -f "$F2FS_DEV" || RC=$?
-                # Combined zram + ioctl + hotplug + recompression stress suite
-                if [ "$RC" -eq 0 ]; then
-                  /usr/local/bin/zram_stress.sh /usr/local/bin/zram_ioctl_test /dev/vdb || RC=$?
-                fi
               fi
               ;;
             torture)
@@ -282,10 +274,6 @@ jobs:
               if [ "$RC" -eq 0 ]; then
                 stress-ng --pthread 4 --futex 2 --schedmix 2 --timer 2 \
                   --timeout 120s --metrics-brief || RC=$?
-                # Combined zram + ioctl + hotplug + recompression stress suite
-                if [ "$RC" -eq 0 ]; then
-                  /usr/local/bin/zram_stress.sh /usr/local/bin/zram_ioctl_test /dev/vdb || RC=$?
-                fi
               fi
               ;;
             net)
@@ -332,10 +320,6 @@ jobs:
               if [ "$RC" -eq 0 ] && [ -f /lib/modules/test_maple_tree.ko ]; then
                 insmod /lib/modules/test_maple_tree.ko || RC=$?
                 rmmod test_maple_tree 2>/dev/null || true
-                # Combined zram + ioctl + hotplug + recompression stress suite
-                if [ "$RC" -eq 0 ]; then
-                  /usr/local/bin/zram_stress.sh /usr/local/bin/zram_ioctl_test /dev/vdb || RC=$?
-                fi
               fi
               ;;
             zram)
