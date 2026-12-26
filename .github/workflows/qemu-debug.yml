@@ -94,7 +94,8 @@ jobs:
             for opt in SERIAL_AMBA_PL011 SERIAL_AMBA_PL011_CONSOLE BLK_DEV_INITRD \
               DEVTMPFS VIRTIO_MMIO VIRTIO_BLK MEMCG USERFAULTFD BPF_SYSCALL \
               DMABUF_HEAPS DMABUF_HEAPS_SYSTEM LRU_GEN LRU_GEN_ENABLED PER_VMA_LOCK \
-              ZRAM ZRAM_WRITEBACK ZRAM_MULTI_COMP ZRAM_ANDROID_IOCTL; do
+              ZRAM ZRAM_WRITEBACK ZRAM_MULTI_COMP ZRAM_ANDROID_IOCTL \
+              CRYPTO_LZ4 CRYPTO_ZSTD ZRAM_MEMORY_TRACKING; do
               grep -q "^CONFIG_${opt}=y" out-qemu/.config || { echo "DROPPED: $opt"; exit 1; }
             done
             for opt in LTO_CLANG CFI_CLANG; do
@@ -141,6 +142,7 @@ jobs:
           fi
           find out-qemu -name '*.ko' -exec cp {} artifacts/modules/ \; || true
           cp tests/zram_ioctl_test.c artifacts/zram_ioctl_test.c
+          cp tests/zram_stress.sh artifacts/zram_stress.sh
           ls -lh artifacts/modules/
 
       - name: Upload build outputs
@@ -193,6 +195,8 @@ jobs:
           sudo chroot rootfs /bin/sh -c "apk add --no-cache stress-ng f2fs-tools e2fsprogs util-linux iproute2"
           if [ "${{ matrix.suite }}" = "zram" ]; then
             sudo cp artifacts/zram_ioctl_test.c rootfs/tmp/zram_ioctl_test.c
+            sudo cp artifacts/zram_stress.sh rootfs/usr/local/bin/zram_stress.sh
+            sudo chmod +x rootfs/usr/local/bin/zram_stress.sh
             sudo chroot rootfs /bin/sh -c "apk add --no-cache gcc musl-dev linux-headers && gcc -O2 -Wall -Werror -pthread /tmp/zram_ioctl_test.c -o /usr/local/bin/zram_ioctl_test && apk del gcc musl-dev linux-headers && rm -f /tmp/zram_ioctl_test.c"
           fi
           sudo rm -f rootfs/etc/resolv.conf
@@ -229,6 +233,10 @@ jobs:
               if [ "$RC" -eq 0 ]; then
                 stress-ng --fork 4 --vfork 2 --exec 2 \
                   --timeout 60s --metrics-brief || RC=$?
+                # Combined zram + ioctl + hotplug + recompression stress suite
+                if [ "$RC" -eq 0 ]; then
+                  /usr/local/bin/zram_stress.sh /usr/local/bin/zram_ioctl_test /dev/vdb || RC=$?
+                fi
               fi
               ;;
             f2fs)
@@ -246,6 +254,10 @@ jobs:
               fi
               if [ "$RC" -eq 0 ]; then
                 fsck.f2fs -f "$F2FS_DEV" || RC=$?
+                # Combined zram + ioctl + hotplug + recompression stress suite
+                if [ "$RC" -eq 0 ]; then
+                  /usr/local/bin/zram_stress.sh /usr/local/bin/zram_ioctl_test /dev/vdb || RC=$?
+                fi
               fi
               ;;
             torture)
@@ -270,6 +282,10 @@ jobs:
               if [ "$RC" -eq 0 ]; then
                 stress-ng --pthread 4 --futex 2 --schedmix 2 --timer 2 \
                   --timeout 120s --metrics-brief || RC=$?
+                # Combined zram + ioctl + hotplug + recompression stress suite
+                if [ "$RC" -eq 0 ]; then
+                  /usr/local/bin/zram_stress.sh /usr/local/bin/zram_ioctl_test /dev/vdb || RC=$?
+                fi
               fi
               ;;
             net)
@@ -316,6 +332,10 @@ jobs:
               if [ "$RC" -eq 0 ] && [ -f /lib/modules/test_maple_tree.ko ]; then
                 insmod /lib/modules/test_maple_tree.ko || RC=$?
                 rmmod test_maple_tree 2>/dev/null || true
+                # Combined zram + ioctl + hotplug + recompression stress suite
+                if [ "$RC" -eq 0 ]; then
+                  /usr/local/bin/zram_stress.sh /usr/local/bin/zram_ioctl_test /dev/vdb || RC=$?
+                fi
               fi
               ;;
             zram)
@@ -353,6 +373,10 @@ jobs:
                   echo idle > /sys/block/zram0/writeback || RC=$?
                   swapoff /dev/zram0 || RC=$?
                   echo 1 > /sys/block/zram0/reset || RC=$?
+                fi
+                # Combined zram + ioctl + hotplug + recompression stress suite
+                if [ "$RC" -eq 0 ]; then
+                  /usr/local/bin/zram_stress.sh /usr/local/bin/zram_ioctl_test /dev/vdb || RC=$?
                 fi
               fi
               ;;
