@@ -72,7 +72,7 @@ dmesg -C
 {
 	dd if=/dev/zero bs=1M count=4
 	dd if=/dev/urandom bs=1M count=4
-	yes "0123456789abcdef0123456789abcdef" | head -c 8388608
+	seq 10000000 11000000 | head -c 8388608
 } > /tmp/ref 2>/dev/null
 expect "ref size" "$(wc -c < /tmp/ref)" 16777216
 
