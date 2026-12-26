@@ -439,11 +439,37 @@ static ssize_t idle_store(struct device *dev,
 		struct device_attribute *attr, const char *buf, size_t len)
 {
 	struct zram *zram = dev_to_zram(dev);
-	unsigned long nr_pages = zram->disksize >> PAGE_SHIFT;
+	unsigned long nr_pages;
+	ktime_t cutoff = 0;
 	int index;
 
-	if (!sysfs_streq(buf, "all"))
-		return -EINVAL;
+	if (!sysfs_streq(buf, "all")) {
+		/*
+		 * If it did not parse as 'all' try to treat it as an integer
+		 * when we have memory tracking enabled.
+		 */
+		ktime_t now, age_kt;
+		u32 age_sec;
+
+		if (!IS_ENABLED(CONFIG_ZRAM_MEMORY_TRACKING) ||
+		    kstrtouint(buf, 0, &age_sec))
+			return -EINVAL;
+
+		now = ktime_get_boottime();
+		age_kt = ktime_set(age_sec, 0);
+		if (ktime_compare(age_kt, now) >= 0) {
+			/* No slot can be older than the system uptime */
+			down_read(&zram->init_lock);
+			if (!init_done(zram)) {
+				up_read(&zram->init_lock);
+				return -EINVAL;
+			}
+			up_read(&zram->init_lock);
+			return len;
+		}
+
+		cutoff = ktime_sub(now, age_kt);
+	}
 
 	down_read(&zram->init_lock);
 	if (!init_done(zram)) {
@@ -451,16 +477,30 @@ static ssize_t idle_store(struct device *dev,
 		return -EINVAL;
 	}
 
+	nr_pages = zram->disksize >> PAGE_SHIFT;
+
 	for (index = 0; index < nr_pages; index++) {
+		int is_idle = 1;
+
 		/*
 		 * Do not mark ZRAM_UNDER_WB slot as ZRAM_IDLE to close race.
 		 * See the comment in writeback_store.
 		 */
 		zram_slot_lock(zram, index);
-		if (zram_allocated(zram, index) &&
-				!zram_test_flag(zram, index, ZRAM_UNDER_WB) &&
-				!zram_test_flag(zram, index, ZRAM_PP_SLOT))
+		if (!zram_allocated(zram, index) ||
+				zram_test_flag(zram, index, ZRAM_UNDER_WB) ||
+				zram_test_flag(zram, index, ZRAM_PP_SLOT)) {
+			zram_slot_unlock(zram, index);
+			continue;
+		}
+#ifdef CONFIG_ZRAM_MEMORY_TRACKING
+		is_idle = !cutoff ||
+			ktime_before(zram->table[index].ac_time, cutoff);
+#endif
+		if (is_idle)
 			zram_set_flag(zram, index, ZRAM_IDLE);
+		else
+			zram_clear_flag(zram, index, ZRAM_IDLE);
 		zram_slot_unlock(zram, index);
 	}
 
