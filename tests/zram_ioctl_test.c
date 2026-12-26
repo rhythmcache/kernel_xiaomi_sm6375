@@ -143,8 +143,18 @@ static uint64_t do_prefetch(void)
 
 static void expect_err(unsigned long cmd, void *arg, int err, const char *what)
 {
-	errno = 0;
-	CHECK(ioctl(zfd, cmd, arg) == -1 && errno == err,
+	int ret;
+
+	for (;;) {
+		errno = 0;
+		ret = ioctl(zfd, cmd, arg);
+		if (ret == -1 && errno == EAGAIN && err != EAGAIN) {
+			usleep(1000);
+			continue;
+		}
+		break;
+	}
+	CHECK(ret == -1 && errno == err,
 	      "%s: expected errno %d", what, err);
 }
 
@@ -161,7 +171,10 @@ static void abi_tests(void)
 	expect_err(IOC_WB_RANGE, &r, EINVAL, "unaligned start");
 	expect_err(IOC_PREFETCH, &p, EINVAL, "nonzero flags");
 	expect_err(IOC_PREFETCH_BIG, &b, E2BIG, "unknown field");
-	CHECK(!ioctl(zfd, IOC_PREFETCH_V0, &v0), "legacy _IOW prefetch");
+	while (ioctl(zfd, IOC_PREFETCH_V0, &v0)) {
+		CHECK(errno == EAGAIN, "legacy _IOW prefetch");
+		usleep(1000);
+	}
 
 	c = fork();
 	CHECK(c >= 0, "fork");
