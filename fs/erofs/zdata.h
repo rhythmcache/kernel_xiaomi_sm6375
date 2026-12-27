@@ -162,7 +162,7 @@ static inline void z_erofs_onlinepage_endio(struct page *page, int err)
 	unsigned int v;
 
 	DBG_BUGON(!PagePrivate(page));
-	if (err)
+	if (err < 0)
 		SetPageError(page);
 
 	u.v = &page_private(page);

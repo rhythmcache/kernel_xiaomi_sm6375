@@ -88,7 +88,7 @@ PYEOF
 			return 0
 		fi
 		if [ -n "$expect_feat" ]; then
-			if ! dump.erofs -s "$img" 2>/dev/null | grep -qi "$expect_feat"; then
+			if ! dump.erofs -s "$img" 2>/dev/null | grep -qiE "$expect_feat"; then
 				echo "SKIP $vname (dump.erofs -s missing expected feature: $expect_feat)"
 				touch "$OUT_DIR/${vname}.skip"
 				rm -f "$img"
@@ -104,8 +104,8 @@ PYEOF
 	build_variant ztail_64k "ztailpacking" -zlz4hc -C 65536 -Eztailpacking
 	build_variant frag "fragments" -zlz4hc -Efragments,ztailpacking
 	build_variant allfrag "fragments" -zlz4hc -Eall-fragments
-	build_variant dedupe "dedupe" -zlz4hc -Ededupe
-	build_variant dedupe_frag "dedupe" -zlz4hc -Ededupe,fragments
+	build_variant dedupe "dedupe|fragments" -zlz4hc -Ededupe
+	build_variant dedupe_frag "dedupe|fragments" -zlz4hc -Ededupe,fragments
 	build_variant legacy_frag "fragments" -zlz4hc -Elegacy-compress,fragments,ztailpacking
 
 	if [ -f "$OUT_DIR/dedupe.img" ] && [ -f "$OUT_DIR/lz4.img" ]; then
