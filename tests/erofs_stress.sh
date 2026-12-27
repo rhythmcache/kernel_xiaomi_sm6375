@@ -89,7 +89,7 @@ PYEOF
 		fi
 		if [ -n "$expect_feat" ]; then
 			if ! dump.erofs -s "$img" 2>/dev/null | grep -qiE "$expect_feat"; then
-				echo "SKIP $vname (dump.erofs -s missing expected feature: $expect_feat)"
+				echo "SKIP $vname (dump.erofs -s missing '$expect_feat'; got: $(dump.erofs -s "$img" 2>/dev/null | tr '\n' ' '))"
 				touch "$OUT_DIR/${vname}.skip"
 				rm -f "$img"
 				return 0
@@ -146,22 +146,26 @@ run_guest() {
 		V_RC=0
 		mount -t erofs -o loop "$img" "$MNT" || V_RC=1
 		if [ "$V_RC" -eq 0 ]; then
-			(cd "$MNT" && cut -d' ' -f3- "$IMG_DIR/manifest.sha256" | xargs -n 8 -P 4 sha256sum) > /tmp/got.sha256 || V_RC=1
+			(cd "$MNT" && cut -d' ' -f3- "$IMG_DIR/manifest.sha256" | xargs -n 8 -P 4 sha256sum) > /tmp/got.sha256 || { echo "[$v] sha256sum failed"; V_RC=1; }
 			if [ "$V_RC" -eq 0 ]; then
 				sort "$IMG_DIR/manifest.sha256" > /tmp/exp.sorted
 				sort /tmp/got.sha256 > /tmp/got.sorted
-				cmp -s /tmp/exp.sorted /tmp/got.sorted || V_RC=1
+				if ! cmp -s /tmp/exp.sorted /tmp/got.sorted; then
+					echo "[$v] checksum mismatch:"
+					diff -u /tmp/exp.sorted /tmp/got.sorted | head -n 40
+					V_RC=1
+				fi
 			fi
 		fi
 		if [ "$V_RC" -eq 0 ]; then
 			echo 3 > /proc/sys/vm/drop_caches
-			/usr/local/bin/erofs_test "$MNT" 4 1337 || V_RC=1
+			/usr/local/bin/erofs_test "$MNT" 4 1337 || { echo "[$v] erofs_test failed"; V_RC=1; }
 		fi
 		if [ "$V_RC" -eq 0 ]; then
 			echo 3 > /proc/sys/vm/drop_caches
-			(cd "$MNT" && sha256sum -c "$IMG_DIR/manifest.sha256" >/dev/null) || V_RC=1
+			(cd "$MNT" && sha256sum -c "$IMG_DIR/manifest.sha256" >/dev/null) || { echo "[$v] post-drop_caches sha256sum -c failed"; V_RC=1; }
 		fi
-		umount "$MNT" 2>/dev/null || V_RC=1
+		umount "$MNT" || { echo "[$v] umount failed"; V_RC=1; }
 
 		# Quick mount/unmount loop to exercise shrinker & packed_inode teardown
 		if [ "$V_RC" -eq 0 ]; then
