@@ -97,9 +97,13 @@ PYEOF
 		fi
 		if command -v fsck.erofs >/dev/null 2>&1; then
 			rm -rf "$OUT_DIR/fsck_out"
-			mkdir -p "$OUT_DIR/fsck_out"
-			if ! fsck.erofs --extract="$OUT_DIR/fsck_out" "$img" >/dev/null 2>&1 ||
-			   ! (cd "$OUT_DIR/fsck_out" && sha256sum -c "$OUT_DIR/manifest.sha256" >/dev/null 2>&1); then
+			if ! fsck_err=$(fsck.erofs --extract="$OUT_DIR/fsck_out" "$img" 2>&1); then
+				echo "SKIP $vname (fsck.erofs --extract failed: $fsck_err)"
+				touch "$OUT_DIR/${vname}.skip"
+				rm -rf "$img" "$OUT_DIR/fsck_out"
+				return 0
+			fi
+			if ! (cd "$OUT_DIR/fsck_out" && sha256sum -c "$OUT_DIR/manifest.sha256" >/dev/null 2>&1); then
 				echo "SKIP $vname (fsck.erofs --extract failed manifest; mkfs.erofs produced corrupt image)"
 				touch "$OUT_DIR/${vname}.skip"
 				rm -rf "$img" "$OUT_DIR/fsck_out"
