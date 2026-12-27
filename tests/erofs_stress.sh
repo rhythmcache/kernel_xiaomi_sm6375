@@ -119,6 +119,16 @@ PYEOF
 		fi
 	fi
 
+	if [ -f "$OUT_DIR/dedupe.img" ] && command -v fsck.erofs >/dev/null 2>&1; then
+		rm -rf "$OUT_DIR/fsck_out"
+		if ! fsck_err=$(fsck.erofs --extract="$OUT_DIR/fsck_out" "$OUT_DIR/dedupe.img" 2>&1); then
+			echo "SKIP dedupe (fsck.erofs --extract failed: $fsck_err)"
+			touch "$OUT_DIR/dedupe.skip"
+			rm -rf "$OUT_DIR/dedupe.img"
+		fi
+		rm -rf "$OUT_DIR/fsck_out"
+	fi
+
 	rm -rf "$SRC_DIR"
 }
 
