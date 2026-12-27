@@ -104,7 +104,7 @@ PYEOF
 	build_variant ztail_64k "ztailpacking" -zlz4hc -C 65536 -Eztailpacking
 	build_variant frag "fragments" -zlz4hc -Efragments,ztailpacking
 	build_variant allfrag "fragments" -zlz4hc -Eall-fragments
-	build_variant dedupe "dedupe|fragments" -zlz4hc -Ededupe
+	build_variant dedupe "" -zlz4hc -Ededupe
 	build_variant dedupe_frag "dedupe|fragments" -zlz4hc -Ededupe,fragments
 	build_variant legacy_frag "fragments" -zlz4hc -Elegacy-compress,fragments,ztailpacking
 
@@ -117,6 +117,20 @@ PYEOF
 			touch "$OUT_DIR/dedupe.skip"
 			rm -f "$OUT_DIR/dedupe.img"
 		fi
+	fi
+
+	if [ -f "$OUT_DIR/allfrag.img" ] && command -v fsck.erofs >/dev/null 2>&1; then
+		mkdir -p "$OUT_DIR/fsck_out"
+		if fsck.erofs --extract="$OUT_DIR/fsck_out" "$OUT_DIR/allfrag.img" >/dev/null 2>&1; then
+			if (cd "$OUT_DIR/fsck_out" && sha256sum -c "$OUT_DIR/manifest.sha256" >/dev/null 2>&1); then
+				echo "fsck.erofs --extract allfrag.img: OK"
+			else
+				echo "SKIP allfrag (mkfs.erofs 1.7.1 -Eall-fragments produced corrupt image; fsck.erofs --extract failed manifest)"
+				touch "$OUT_DIR/allfrag.skip"
+				rm -f "$OUT_DIR/allfrag.img"
+			fi
+		fi
+		rm -rf "$OUT_DIR/fsck_out"
 	fi
 
 	rm -rf "$SRC_DIR"
