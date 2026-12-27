@@ -140,12 +140,17 @@ static void *pread_worker(void *arg)
 			len = tf->size - off;
 
 		fd = open(tf->path, O_RDONLY);
-		if (fd < 0)
+		if (fd < 0) {
+			perror(tf->path);
 			return (void *)(uintptr_t)1;
+		}
 		n = pread(fd, buf, len, (off_t)off);
 		close(fd);
-		if (n != (ssize_t)len)
+		if (n != (ssize_t)len) {
+			fprintf(stderr, "short pread on %s @ %zu: %zd != %zu (errno=%d)\n",
+				tf->path, off, n, len, errno);
 			return (void *)(uintptr_t)2;
+		}
 		if (memcmp(buf, tf->mapped + off, len) != 0) {
 			fprintf(stderr, "pread/mmap mismatch on %s @ %zu\n",
 				tf->path, off);
@@ -173,6 +178,10 @@ int main(int argc, char **argv)
 	}
 	mnt = argv[1];
 	threads = atoi(argv[2]);
+	if (threads < 1 || threads > 64) {
+		fprintf(stderr, "invalid thread count: %d\n", threads);
+		return 2;
+	}
 	g_seed = (unsigned int)strtoul(argv[3], NULL, 0);
 
 	if (check_ro(mnt) || check_symlink(mnt) || check_readdir(mnt, 2000))
@@ -221,9 +230,15 @@ int main(int argc, char **argv)
 	}
 
 	tids = calloc(threads, sizeof(*tids));
-	for (i = 0; i < threads; i++)
-		pthread_create(&tids[i], NULL, pread_worker,
-			       (void *)(uintptr_t)(i + 1));
+	if (!tids)
+		return 1;
+	for (i = 0; i < threads; i++) {
+		if (pthread_create(&tids[i], NULL, pread_worker,
+				   (void *)(uintptr_t)(i + 1)) != 0) {
+			fprintf(stderr, "pthread_create(%d) failed\n", i);
+			return 1;
+		}
+	}
 	for (i = 0; i < threads; i++) {
 		void *ret = NULL;
 
