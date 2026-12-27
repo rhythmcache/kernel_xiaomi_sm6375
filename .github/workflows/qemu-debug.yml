@@ -77,6 +77,10 @@ jobs:
                           -e DETECT_HUNG_TASK
                           -e F2FS_FS -e F2FS_FS_XATTR -e F2FS_FS_POSIX_ACL
                           -e F2FS_FS_COMPRESSION
+                          -e EROFS_FS -e EROFS_FS_DEBUG -e EROFS_FS_XATTR
+                          -e EROFS_FS_POSIX_ACL -e EROFS_FS_SECURITY
+                          -e EROFS_FS_ZIP -e EROFS_FS_PCPU_KTHREAD
+                          -e EROFS_FS_PCPU_KTHREAD_HIPRI
                           -e NET_SCHED -e NET_SCH_FQ -e VETH -e NET_NS
                           -m RCU_TORTURE_TEST -m LOCK_TORTURE_TEST)
           fi
@@ -104,7 +108,8 @@ jobs:
             if [ "$DEBUG_OPTS" = "true" ]; then
               for opt in DEBUG_VM DEBUG_VM_MAPLE_TREE DEBUG_LIST DEBUG_ATOMIC_SLEEP \
                 SLUB_DEBUG SLUB_DEBUG_ON PROVE_LOCKING DETECT_HUNG_TASK F2FS_FS \
-                NET_SCHED NET_SCH_FQ VETH NET_NS; do
+                EROFS_FS EROFS_FS_DEBUG EROFS_FS_ZIP EROFS_FS_PCPU_KTHREAD \
+                EROFS_FS_PCPU_KTHREAD_HIPRI NET_SCHED NET_SCH_FQ VETH NET_NS; do
                 grep -q "^CONFIG_${opt}=y" out-qemu/.config || { echo "DROPPED: $opt"; exit 1; }
               done
               for opt in RCU_TORTURE_TEST LOCK_TORTURE_TEST; do
@@ -143,6 +148,8 @@ jobs:
           find out-qemu -name '*.ko' -exec cp {} artifacts/modules/ \; || true
           cp tests/zram_ioctl_test.c artifacts/zram_ioctl_test.c
           cp tests/zram_stress.sh artifacts/zram_stress.sh
+          cp tests/erofs_test.c artifacts/erofs_test.c
+          cp tests/erofs_stress.sh artifacts/erofs_stress.sh
           ls -lh artifacts/modules/
 
       - name: Upload build outputs
@@ -161,7 +168,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [mm, f2fs, torture, net, selftest, zram]
+        suite: [mm, f2fs, torture, net, selftest, zram, erofs]
 
     steps:
       - name: Download kernel artifacts
@@ -179,7 +186,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            qemu-system-arm qemu-user-binfmt f2fs-tools e2fsprogs curl ca-certificates
+            qemu-system-arm qemu-user-binfmt f2fs-tools e2fsprogs erofs-utils curl ca-certificates
 
       - name: Create rootfs and f2fs disk images
         run: |
@@ -198,6 +205,15 @@ jobs:
             sudo cp artifacts/zram_stress.sh rootfs/usr/local/bin/zram_stress.sh
             sudo chmod +x rootfs/usr/local/bin/zram_stress.sh
             sudo chroot rootfs /bin/sh -c "apk add --no-cache gcc musl-dev linux-headers && gcc -O2 -Wall -Werror -pthread /tmp/zram_ioctl_test.c -o /usr/local/bin/zram_ioctl_test && apk del gcc musl-dev linux-headers && rm -f /tmp/zram_ioctl_test.c"
+          fi
+          if [ "${{ matrix.suite }}" = "erofs" ]; then
+            sudo cp artifacts/erofs_test.c rootfs/tmp/erofs_test.c
+            sudo cp artifacts/erofs_stress.sh rootfs/usr/local/bin/erofs_stress.sh
+            sudo chmod +x rootfs/usr/local/bin/erofs_stress.sh
+            sudo chroot rootfs /bin/sh -c "apk add --no-cache gcc musl-dev && gcc -O2 -Wall -Werror -pthread /tmp/erofs_test.c -o /usr/local/bin/erofs_test && apk del gcc musl-dev && rm -f /tmp/erofs_test.c"
+            sudo mkdir -p rootfs/opt/erofs-test rootfs/mnt/erofs
+            sh artifacts/erofs_stress.sh --prep erofs_imgs
+            sudo cp erofs_imgs/*.img erofs_imgs/*.skip erofs_imgs/manifest.sha256 rootfs/opt/erofs-test/ 2>/dev/null || true
           fi
           sudo rm -f rootfs/etc/resolv.conf
 
@@ -363,6 +379,9 @@ jobs:
                   /usr/local/bin/zram_stress.sh /usr/local/bin/zram_ioctl_test /dev/vdb || RC=$?
                 fi
               fi
+              ;;
+            erofs)
+              /usr/local/bin/erofs_stress.sh /opt/erofs-test /mnt/erofs || RC=$?
               ;;
             *)
               echo "Unknown stress_suite: $SUITE"
