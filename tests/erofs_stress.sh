@@ -1,7 +1,7 @@
 #!/bin/sh
 set -u
 
-VARIANTS="plain ztail_4k ztail_64k frag allfrag dedupe dedupe_frag legacy_frag"
+VARIANTS="plain lz4 ztail_4k ztail_64k frag allfrag dedupe dedupe_frag legacy_frag"
 
 prep_images() {
 	OUT_DIR="$1"
@@ -9,8 +9,9 @@ prep_images() {
 	mkdir -p "$OUT_DIR" "$SRC_DIR/many_files"
 
 	echo "mkfs.erofs version: $(mkfs.erofs --version 2>&1 | head -n1)"
+	command -v dump.erofs >/dev/null 2>&1 || { echo "ERROR: dump.erofs not found"; exit 1; }
 
-	python3 - "$SRC_DIR" <<'PYEOF'
+	python3 - "$SRC_DIR" <<'PYEOF' || exit 1
 import os, random, sys
 
 src = sys.argv[1]
@@ -20,7 +21,16 @@ def write_file(name, data):
     with open(os.path.join(src, name), "wb") as f:
         f.write(data)
 
-# Boundary sizes: 0, 1, 4095, 4096, 4097, 65535, 65536, 65537
+def text(n):
+    out = bytearray()
+    while len(out) < n:
+        out += b"erofs-%d " % rng.randrange(1000)
+    return bytes(out[:n])
+
+def randbytes(n):
+    return rng.randbytes(n) if hasattr(rng, "randbytes") else bytes(rng.getrandbits(8) for _ in range(n))
+
+# Compressible boundary sizes: 0, 1, 4095, 4096, 4097, 65535, 65536, 65537
 for name, sz in [
     ("empty.bin", 0),
     ("p1.bin", 1),
@@ -31,22 +41,26 @@ for name, sz in [
     ("c65536.bin", 65536),
     ("c65537.bin", 65537),
 ]:
-    write_file(name, rng.randbytes(sz) if hasattr(rng, "randbytes") else bytes(rng.getrandbits(8) for _ in range(sz)))
+    write_file(name, text(sz))
+
+# Incompressible random files to cover uncompressed/PLAIN tails
+write_file("rand_small.bin", randbytes(1500))
+write_file("rand_multi.bin", randbytes(13579))
 
 # Long zero runs + mixed data
 write_file("zeros.bin", b"\x00" * 65536 + b"EROFS_TAIL" + b"\x00" * 16384)
 
-# Repeated blocks at unaligned offsets (triggers secondary bvec copies under dedupe)
-blk = bytes((i * 37) & 0xff for i in range(4096))
+# Repeated compressible blocks at unaligned offsets (triggers secondary bvec copies)
+blk = text(4096)
 write_file("unaligned.bin", b"HEAD" + blk * 8 + b"MID" + blk * 8 + b"TAIL")
 
-# Identical files for dedupe
-dup = bytes(rng.getrandbits(8) for _ in range(65536))
+# Identical & shifted-offset compressible files for dedupe
+dup = text(65536)
 write_file("dedupe_a.bin", dup)
-write_file("dedupe_b.bin", dup)
+write_file("dedupe_b.bin", b"x" * 123 + dup)
 
-# Larger file for big pcluster & readahead
-write_file("big.bin", bytes(rng.getrandbits(8) for _ in range(262144)))
+# Larger compressible file for big pcluster & readahead
+write_file("big.bin", text(262144))
 
 # Symlink
 os.symlink("p1.bin", os.path.join(src, "link_p1"))
@@ -58,7 +72,7 @@ for i in range(1, 2001):
         f.write(f"entry_{i}\n")
 PYEOF
 
-	(cd "$SRC_DIR" && find . -type f | sort | xargs sha256sum) > "$OUT_DIR/manifest.sha256"
+	(cd "$SRC_DIR" && find . -type f | sort | xargs sha256sum) > "$OUT_DIR/manifest.sha256" || exit 1
 
 	build_variant() {
 		vname="$1"
@@ -73,18 +87,19 @@ PYEOF
 			rm -f "$img"
 			return 0
 		fi
-		if [ -n "$expect_feat" ] && command -v dump.erofs >/dev/null 2>&1; then
-			if ! dump.erofs "$img" 2>/dev/null | grep -qi "$expect_feat"; then
-				echo "SKIP $vname (dump.erofs missing expected feature: $expect_feat)"
+		if [ -n "$expect_feat" ]; then
+			if ! dump.erofs -s "$img" 2>/dev/null | grep -qi "$expect_feat"; then
+				echo "SKIP $vname (dump.erofs -s missing expected feature: $expect_feat)"
 				touch "$OUT_DIR/${vname}.skip"
 				rm -f "$img"
 				return 0
 			fi
 		fi
-		echo "BUILT $vname ($(ls -lh "$img" | awk '{print $5}'))"
+		echo "BUILT $vname ($(wc -c < "$img") bytes)"
 	}
 
 	build_variant plain ""
+	build_variant lz4 "lz4" -zlz4hc
 	build_variant ztail_4k "ztailpacking" -zlz4hc -C 4096 -Eztailpacking
 	build_variant ztail_64k "ztailpacking" -zlz4hc -C 65536 -Eztailpacking
 	build_variant frag "fragments" -zlz4hc -Efragments,ztailpacking
@@ -92,6 +107,17 @@ PYEOF
 	build_variant dedupe "dedupe" -zlz4hc -Ededupe
 	build_variant dedupe_frag "dedupe" -zlz4hc -Ededupe,fragments
 	build_variant legacy_frag "fragments" -zlz4hc -Elegacy-compress,fragments,ztailpacking
+
+	if [ -f "$OUT_DIR/dedupe.img" ] && [ -f "$OUT_DIR/lz4.img" ]; then
+		dsz=$(wc -c < "$OUT_DIR/dedupe.img")
+		lsz=$(wc -c < "$OUT_DIR/lz4.img")
+		echo "dedupe.img ($dsz bytes) vs lz4.img ($lsz bytes)"
+		if [ "$dsz" -ge "$lsz" ]; then
+			echo "SKIP dedupe (dedupe.img not smaller than lz4.img; deduplication not active)"
+			touch "$OUT_DIR/dedupe.skip"
+			rm -f "$OUT_DIR/dedupe.img"
+		fi
+	fi
 
 	rm -rf "$SRC_DIR"
 }
@@ -106,6 +132,7 @@ run_guest() {
 	for v in $VARIANTS; do
 		if [ -f "$IMG_DIR/${v}.skip" ]; then
 			RESULTS="${RESULTS}${v}:SKIPPED\n"
+			FAIL=1
 			continue
 		fi
 		img="$IMG_DIR/${v}.img"
@@ -119,7 +146,7 @@ run_guest() {
 		V_RC=0
 		mount -t erofs -o loop "$img" "$MNT" || V_RC=1
 		if [ "$V_RC" -eq 0 ]; then
-			(cd "$MNT" && cut -d' ' -f3- "$IMG_DIR/manifest.sha256" | xargs -P 4 sha256sum) > /tmp/got.sha256 || V_RC=1
+			(cd "$MNT" && cut -d' ' -f3- "$IMG_DIR/manifest.sha256" | xargs -n 8 -P 4 sha256sum) > /tmp/got.sha256 || V_RC=1
 			if [ "$V_RC" -eq 0 ]; then
 				sort "$IMG_DIR/manifest.sha256" > /tmp/exp.sorted
 				sort /tmp/got.sha256 > /tmp/got.sorted
