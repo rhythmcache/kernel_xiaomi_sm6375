@@ -17,12 +17,13 @@ struct z_erofs_decompress_req {
 	struct super_block *sb;
 	struct page **in, **out;
 
-	unsigned short pageofs_out;
+	unsigned short pageofs_in, pageofs_out;
 	unsigned int inputsize, outputsize;
 
 	/* indicate the algorithm will be used for decompression */
 	unsigned int alg;
 	bool inplace_io, partial_decoding;
+	gfp_t gfp;	/* allocation flags for extra temporary buffers */
 };
 
 /* some special page->private (unsigned long, see below) */

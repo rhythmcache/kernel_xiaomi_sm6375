@@ -60,39 +60,22 @@ int z_erofs_load_lz4_config(struct super_block *sb,
 	sbi->lz4.max_distance_pages = distance ?
 					DIV_ROUND_UP(distance, PAGE_SIZE) + 1 :
 					LZ4_MAX_DISTANCE_PAGES;
-	return erofs_pcpubuf_growsize(sbi->lz4.max_pclusterblks);
+	return z_erofs_gbuf_growsize(sbi->lz4.max_pclusterblks);
 }
 
-static int z_erofs_lz4_prepare_destpages(struct z_erofs_decompress_req *rq,
-					 struct list_head *pagepool)
+static int z_erofs_oneshot_prepare_dstpages(struct z_erofs_decompress_req *rq,
+					    struct list_head *pagepool)
 {
 	const unsigned int nr =
 		PAGE_ALIGN(rq->pageofs_out + rq->outputsize) >> PAGE_SHIFT;
-	struct page *availables[LZ4_MAX_DISTANCE_PAGES] = { NULL };
-	unsigned long bounced[DIV_ROUND_UP(LZ4_MAX_DISTANCE_PAGES,
-					   BITS_PER_LONG)] = { 0 };
-	unsigned int lz4_max_distance_pages =
-				EROFS_SB(rq->sb)->lz4.max_distance_pages;
 	void *kaddr = NULL;
-	unsigned int i, j, top;
+	unsigned int i;
 
-	top = 0;
-	for (i = j = 0; i < nr; ++i, ++j) {
+	for (i = 0; i < nr; ++i) {
 		struct page *const page = rq->out[i];
 		struct page *victim;
 
-		if (j >= lz4_max_distance_pages)
-			j = 0;
-
-		/* 'valid' bounced can only be tested after a complete round */
-		if (test_bit(j, bounced)) {
-			DBG_BUGON(i < lz4_max_distance_pages);
-			DBG_BUGON(top >= lz4_max_distance_pages);
-			availables[top++] = rq->out[i - lz4_max_distance_pages];
-		}
-
 		if (page) {
-			__clear_bit(j, bounced);
 			if (!PageHighMem(page)) {
 				if (!i) {
 					kaddr = page_address(page);
@@ -104,21 +87,14 @@ static int z_erofs_lz4_prepare_destpages(struct z_erofs_decompress_req *rq,
 					continue;
 				}
 			}
-			kaddr = NULL;
-			continue;
+		} else {
+			victim = __erofs_allocpage(pagepool, rq->gfp, true);
+			if (!victim)
+				return -ENOMEM;
+			set_page_private(victim, Z_EROFS_SHORTLIVED_PAGE);
+			rq->out[i] = victim;
 		}
 		kaddr = NULL;
-		__set_bit(j, bounced);
-
-		if (top) {
-			victim = availables[--top];
-			get_page(victim);
-		} else {
-			victim = erofs_allocpage(pagepool,
-						 GFP_KERNEL | __GFP_NOFAIL);
-			set_page_private(victim, Z_EROFS_SHORTLIVED_PAGE);
-		}
-		rq->out[i] = victim;
 	}
 	return kaddr ? 1 : 0;
 }
@@ -133,13 +109,14 @@ static void *z_erofs_handle_inplace_io(struct z_erofs_decompress_req *rq,
 	void *src, *tmp;
 
 	inputsize = rq->inputsize;
-	nrpages_in = PAGE_ALIGN(inputsize) >> PAGE_SHIFT;
+	nrpages_in = PAGE_ALIGN(rq->pageofs_in + inputsize) >> PAGE_SHIFT;
 	oend = rq->pageofs_out + rq->outputsize;
 	ofull = PAGE_ALIGN(oend);
 	nrpages_out = ofull >> PAGE_SHIFT;
 
 	if (rq->inplace_io) {
 		if (rq->partial_decoding || !support_0padding ||
+		    nrpages_out < nrpages_in ||
 		    ofull - oend < LZ4_DECOMPRESS_INPLACE_MARGIN(inputsize))
 			goto docopy;
 
@@ -164,9 +141,9 @@ static void *z_erofs_handle_inplace_io(struct z_erofs_decompress_req *rq,
 	return src;
 
 docopy:
-	/* Or copy compressed data which can be overlapped to per-CPU buffer */
+	/* Or copy compressed data which can be overlapped to global buffer */
 	in = rq->in;
-	src = erofs_get_pcpubuf(nrpages_in);
+	src = z_erofs_get_gbuf(nrpages_in);
 	if (!src) {
 		DBG_BUGON(1);
 		kunmap_atomic(inpage);
@@ -202,24 +179,25 @@ static int z_erofs_lz4_decompress(struct z_erofs_decompress_req *rq, u8 *dst)
 
 	DBG_BUGON(*rq->in == NULL);
 	headpage = kmap_atomic(*rq->in);
-	inputmargin = 0;
+	inputmargin = rq->pageofs_in;
 	support_0padding = false;
 
 	/* decompression inplace is only safe when 0padding is enabled */
 	if (erofs_sb_has_lz4_0padding(EROFS_SB(rq->sb))) {
 		support_0padding = true;
 
-		while (!headpage[inputmargin & ~PAGE_MASK])
+		while (!headpage[inputmargin & ~PAGE_MASK]) {
 			if (!(++inputmargin & ~PAGE_MASK))
 				break;
+		}
 
-		if (inputmargin >= rq->inputsize) {
+		if (inputmargin - rq->pageofs_in >= rq->inputsize) {
 			kunmap_atomic(headpage);
 			return -EIO;
 		}
 	}
 
-	rq->inputsize -= inputmargin;
+	rq->inputsize -= inputmargin - rq->pageofs_in;
 	src = z_erofs_handle_inplace_io(rq, headpage, dst, &inputmargin,
 					&maptype, support_0padding);
 	if (IS_ERR(src))
@@ -253,7 +231,7 @@ static int z_erofs_lz4_decompress(struct z_erofs_decompress_req *rq, u8 *dst)
 	} else if (maptype == 1) {
 		vm_unmap_ram(src, PAGE_ALIGN(rq->inputsize) >> PAGE_SHIFT);
 	} else if (maptype == 2) {
-		erofs_put_pcpubuf(src);
+		z_erofs_put_gbuf(src);
 	} else if (maptype != 3) {
 		DBG_BUGON(1);
 		return -EFAULT;
@@ -266,7 +244,7 @@ static struct z_erofs_decompressor decompressors[] = {
 		.name = "shifted"
 	},
 	[Z_EROFS_COMPRESSION_LZ4] = {
-		.prepare_destpages = z_erofs_lz4_prepare_destpages,
+		.prepare_destpages = z_erofs_oneshot_prepare_dstpages,
 		.decompress = z_erofs_lz4_decompress,
 		.name = "lz4"
 	},
@@ -324,9 +302,11 @@ static int z_erofs_decompress_generic(struct z_erofs_decompress_req *rq,
 		 * compressed data is preferred.
 		 */
 		if (rq->outputsize <= PAGE_SIZE * 7 / 8) {
-			dst = erofs_get_pcpubuf(1);
-			if (IS_ERR(dst))
-				return PTR_ERR(dst);
+			dst = z_erofs_get_gbuf(1);
+			if (!dst) {
+				/* should not happen unless gbuf is disabled */
+				return -EFAULT;
+			}
 
 			rq->inplace_io = false;
 			ret = alg->decompress(rq, dst);
@@ -334,7 +314,7 @@ static int z_erofs_decompress_generic(struct z_erofs_decompress_req *rq,
 				copy_from_pcpubuf(rq->out, dst, rq->pageofs_out,
 						  rq->outputsize);
 
-			erofs_put_pcpubuf(dst);
+			z_erofs_put_gbuf(dst);
 			return ret;
 		}
 	}
@@ -369,7 +349,10 @@ static int z_erofs_shifted_transform(const struct z_erofs_decompress_req *rq,
 {
 	const unsigned int nrpages_out =
 		PAGE_ALIGN(rq->pageofs_out + rq->outputsize) >> PAGE_SHIFT;
-	const unsigned int righthalf = PAGE_SIZE - rq->pageofs_out;
+	const unsigned int righthalf = min_t(unsigned int,
+					     PAGE_SIZE - rq->pageofs_out,
+					     rq->outputsize);
+	const unsigned int lefthalf = rq->outputsize - righthalf;
 	unsigned char *src, *dst;
 
 	if (nrpages_out > 2) {
@@ -385,17 +368,19 @@ static int z_erofs_shifted_transform(const struct z_erofs_decompress_req *rq,
 	src = kmap_atomic(*rq->in);
 	if (rq->out[0]) {
 		dst = kmap_atomic(rq->out[0]);
-		memcpy(dst + rq->pageofs_out, src, righthalf);
+		memcpy(dst + rq->pageofs_out, src + rq->pageofs_in, righthalf);
 		kunmap_atomic(dst);
 	}
 
-	if (nrpages_out == 2) {
+	if (nrpages_out == 2 && lefthalf) {
 		DBG_BUGON(!rq->out[1]);
 		if (rq->out[1] == *rq->in) {
-			memmove(src, src + righthalf, rq->pageofs_out);
+			memmove(src, src + rq->pageofs_in + righthalf,
+				lefthalf);
 		} else {
 			dst = kmap_atomic(rq->out[1]);
-			memcpy(dst, src + righthalf, rq->pageofs_out);
+			memcpy(dst, src + rq->pageofs_in + righthalf,
+			       lefthalf);
 			kunmap_atomic(dst);
 		}
 	}

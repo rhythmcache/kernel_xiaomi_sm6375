@@ -6,20 +6,6 @@
 #include "internal.h"
 #include <linux/pagevec.h>
 
-struct page *erofs_allocpage(struct list_head *pool, gfp_t gfp)
-{
-	struct page *page;
-
-	if (!list_empty(pool)) {
-		page = lru_to_page(pool);
-		DBG_BUGON(page_ref_count(page) != 1);
-		list_del(&page->lru);
-	} else {
-		page = alloc_page(gfp);
-	}
-	return page;
-}
-
 #ifdef CONFIG_EROFS_FS_ZIP
 /* global shrink count (for all mounted EROFS instances) */
 static atomic_long_t erofs_global_shrink_cnt;
@@ -153,8 +139,7 @@ static unsigned long erofs_shrink_workstation(struct erofs_sb_info *sbi,
 					      unsigned long nr_shrink)
 {
 	struct erofs_workgroup *grp;
-	unsigned int freed = 0;
-	unsigned long index;
+	unsigned long index, freed = 0;
 
 	xa_lock(&sbi->managed_pslots);
 	xa_for_each(&sbi->managed_pslots, index, grp) {
@@ -196,7 +181,10 @@ void erofs_shrinker_unregister(struct super_block *sb)
 
 	mutex_lock(&sbi->umount_mutex);
 	/* clean up all remaining workgroups in memory */
-	erofs_shrink_workstation(sbi, ~0UL);
+	while (!xa_empty(&sbi->managed_pslots)) {
+		erofs_shrink_workstation(sbi, ~0UL);
+		cond_resched();
+	}
 
 	spin_lock(&erofs_sb_list_lock);
 	list_del(&sbi->list);
