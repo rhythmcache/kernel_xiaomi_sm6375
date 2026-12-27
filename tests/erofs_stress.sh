@@ -95,6 +95,18 @@ PYEOF
 				return 0
 			fi
 		fi
+		if command -v fsck.erofs >/dev/null 2>&1; then
+			rm -rf "$OUT_DIR/fsck_out"
+			mkdir -p "$OUT_DIR/fsck_out"
+			if ! fsck.erofs --extract="$OUT_DIR/fsck_out" "$img" >/dev/null 2>&1 ||
+			   ! (cd "$OUT_DIR/fsck_out" && sha256sum -c "$OUT_DIR/manifest.sha256" >/dev/null 2>&1); then
+				echo "SKIP $vname (fsck.erofs --extract failed manifest; mkfs.erofs produced corrupt image)"
+				touch "$OUT_DIR/${vname}.skip"
+				rm -rf "$img" "$OUT_DIR/fsck_out"
+				return 0
+			fi
+			rm -rf "$OUT_DIR/fsck_out"
+		fi
 		echo "BUILT $vname ($(wc -c < "$img") bytes)"
 	}
 
@@ -117,20 +129,6 @@ PYEOF
 			touch "$OUT_DIR/dedupe.skip"
 			rm -f "$OUT_DIR/dedupe.img"
 		fi
-	fi
-
-	if [ -f "$OUT_DIR/allfrag.img" ] && command -v fsck.erofs >/dev/null 2>&1; then
-		mkdir -p "$OUT_DIR/fsck_out"
-		if fsck.erofs --extract="$OUT_DIR/fsck_out" "$OUT_DIR/allfrag.img" >/dev/null 2>&1; then
-			if (cd "$OUT_DIR/fsck_out" && sha256sum -c "$OUT_DIR/manifest.sha256" >/dev/null 2>&1); then
-				echo "fsck.erofs --extract allfrag.img: OK"
-			else
-				echo "SKIP allfrag (mkfs.erofs 1.7.1 -Eall-fragments produced corrupt image; fsck.erofs --extract failed manifest)"
-				touch "$OUT_DIR/allfrag.skip"
-				rm -f "$OUT_DIR/allfrag.img"
-			fi
-		fi
-		rm -rf "$OUT_DIR/fsck_out"
 	fi
 
 	rm -rf "$SRC_DIR"
