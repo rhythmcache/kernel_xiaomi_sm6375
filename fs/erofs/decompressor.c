@@ -245,6 +245,9 @@ static struct z_erofs_decompressor decompressors[] = {
 	[Z_EROFS_COMPRESSION_SHIFTED] = {
 		.name = "shifted"
 	},
+	[Z_EROFS_COMPRESSION_INTERLACED] = {
+		.name = "interlaced"
+	},
 	[Z_EROFS_COMPRESSION_LZ4] = {
 		.prepare_destpages = z_erofs_oneshot_prepare_dstpages,
 		.decompress = z_erofs_lz4_decompress,
@@ -355,6 +358,7 @@ static int z_erofs_shifted_transform(const struct z_erofs_decompress_req *rq,
 					     PAGE_SIZE - rq->pageofs_out,
 					     rq->outputsize);
 	const unsigned int lefthalf = rq->outputsize - righthalf;
+	unsigned int pi;
 	unsigned char *src, *dst;
 
 	if (nrpages_out > 2) {
@@ -368,21 +372,32 @@ static int z_erofs_shifted_transform(const struct z_erofs_decompress_req *rq,
 	}
 
 	src = kmap_atomic(*rq->in);
+	if (rq->alg == Z_EROFS_COMPRESSION_INTERLACED) {
+		unsigned int bs = rq->sb->s_blocksize;
+		unsigned int cur = bs - (rq->pageofs_out & (bs - 1));
+
+		pi = (rq->pageofs_in + rq->inputsize - cur) & ~PAGE_MASK;
+	} else {
+		pi = rq->pageofs_in;
+	}
+
 	if (rq->out[0]) {
 		dst = kmap_atomic(rq->out[0]);
-		memcpy(dst + rq->pageofs_out, src + rq->pageofs_in, righthalf);
+		memcpy(dst + rq->pageofs_out, src + pi, righthalf);
 		kunmap_atomic(dst);
 	}
 
 	if (nrpages_out == 2 && lefthalf) {
+		unsigned int lpi = (rq->alg == Z_EROFS_COMPRESSION_INTERLACED) ?
+				   0 : rq->pageofs_in + righthalf;
+
 		DBG_BUGON(!rq->out[1]);
 		if (rq->out[1] == *rq->in) {
-			memmove(src, src + rq->pageofs_in + righthalf,
-				lefthalf);
+			if (lpi)
+				memmove(src, src + lpi, lefthalf);
 		} else {
 			dst = kmap_atomic(rq->out[1]);
-			memcpy(dst, src + rq->pageofs_in + righthalf,
-			       lefthalf);
+			memcpy(dst, src + lpi, lefthalf);
 			kunmap_atomic(dst);
 		}
 	}
@@ -393,7 +408,8 @@ static int z_erofs_shifted_transform(const struct z_erofs_decompress_req *rq,
 int z_erofs_decompress(struct z_erofs_decompress_req *rq,
 		       struct list_head *pagepool)
 {
-	if (rq->alg == Z_EROFS_COMPRESSION_SHIFTED)
+	if (rq->alg == Z_EROFS_COMPRESSION_SHIFTED ||
+	    rq->alg == Z_EROFS_COMPRESSION_INTERLACED)
 		return z_erofs_shifted_transform(rq, pagepool);
 	return z_erofs_decompress_generic(rq, pagepool);
 }

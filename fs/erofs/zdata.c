@@ -719,6 +719,9 @@ static int z_erofs_register_collection(struct z_erofs_collector *clt,
 
 	if (map->m_flags & EROFS_MAP_ZIPPED)
 		pcl->algorithmformat = Z_EROFS_COMPRESSION_LZ4;
+	else if ((EROFS_I(inode)->z_advise & Z_EROFS_ADVISE_INTERLACED_PCLUSTER) &&
+		 !(map->m_flags & EROFS_MAP_META))
+		pcl->algorithmformat = Z_EROFS_COMPRESSION_INTERLACED;
 	else
 		pcl->algorithmformat = Z_EROFS_COMPRESSION_SHIFTED;
 
