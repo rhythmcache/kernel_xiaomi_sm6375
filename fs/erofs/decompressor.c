@@ -6,7 +6,6 @@
 #include "compress.h"
 #include <linux/module.h>
 #include <linux/lz4.h>
-#include <linux/crc32.h>
 
 #ifndef LZ4_DISTANCE_MAX	/* history window size */
 #define LZ4_DISTANCE_MAX 65535	/* set to maximum value by default */
@@ -175,9 +174,8 @@ static int z_erofs_lz4_decompress(struct z_erofs_decompress_req *rq, u8 *dst)
 {
 	unsigned int inputmargin;
 	u8 *out, *headpage, *src;
-	bool support_0padding, has_diag;
-	u32 crc_before = 0, crc_after = 0;
-	int ret, maptype, ret_asm = 0, ret_c = 0;
+	bool support_0padding;
+	int ret, maptype;
 
 	DBG_BUGON(*rq->in == NULL);
 	headpage = kmap_atomic(*rq->in);
@@ -206,12 +204,6 @@ static int z_erofs_lz4_decompress(struct z_erofs_decompress_req *rq, u8 *dst)
 		return PTR_ERR(src);
 
 	out = dst + rq->pageofs_out;
-	has_diag = rq->diag_in && rq->diag_out;
-	if (rq->diag_in) {
-		memcpy(rq->diag_in, src + inputmargin, rq->inputsize);
-		crc_before = crc32_le(0, rq->diag_in, rq->inputsize);
-	}
-
 	/* legacy format could compress extra data in a pcluster. */
 	if (rq->partial_decoding || !support_0padding)
 		ret = LZ4_decompress_safe_partial(src + inputmargin, out,
@@ -221,37 +213,8 @@ static int z_erofs_lz4_decompress(struct z_erofs_decompress_req *rq, u8 *dst)
 					  rq->inputsize, rq->outputsize);
 
 	if (ret != rq->outputsize) {
-		crc_after = crc32_le(0, src + inputmargin, rq->inputsize);
-		if (has_diag) {
-			if (rq->partial_decoding || !support_0padding) {
-				ret_asm = LZ4_decompress_safe_partial(
-					rq->diag_in, rq->diag_out,
-					rq->inputsize, rq->outputsize,
-					rq->outputsize);
-				ret_c = LZ4_decompress_safe_partial_generic(
-					rq->diag_in, rq->diag_out,
-					rq->inputsize, rq->outputsize,
-					rq->outputsize);
-			} else {
-				ret_asm = LZ4_decompress_safe(
-					rq->diag_in, rq->diag_out,
-					rq->inputsize, rq->outputsize);
-				ret_c = LZ4_decompress_safe_generic(
-					rq->diag_in, rq->diag_out,
-					rq->inputsize, rq->outputsize);
-			}
-		}
-
-		erofs_err(rq->sb,
-			  "failed to decompress %d in[%u, %u] out[%u] partial=%d inplace=%d pofs_in=%u pofs_out=%u in_buf=%d out_buf=%u crc_pre=0x%08x crc_post=0x%08x in=%px out=%px diag_in=%px diag_out=%px retry_skipped=%d retry_asm=%d retry_c=%d",
-			  ret, rq->inputsize, inputmargin, rq->outputsize,
-			  rq->partial_decoding, rq->inplace_io,
-			  rq->pageofs_in, rq->pageofs_out,
-			  maptype, rq->dst_maptype,
-			  crc_before, crc_after,
-			  src + inputmargin, out,
-			  rq->diag_in, rq->diag_out,
-			  !has_diag, ret_asm, ret_c);
+		erofs_err(rq->sb, "failed to decompress %d in[%u, %u] out[%u]",
+			  ret, rq->inputsize, inputmargin, rq->outputsize);
 
 		print_hex_dump(KERN_DEBUG, "[ in]: ", DUMP_PREFIX_OFFSET,
 			       16, 1, src + inputmargin, rq->inputsize, true);
@@ -329,11 +292,6 @@ static int z_erofs_decompress_generic(struct z_erofs_decompress_req *rq,
 	void *dst;
 	int ret;
 
-	if (rq->alg == Z_EROFS_COMPRESSION_LZ4) {
-		rq->diag_in = kvmalloc(rq->inputsize, rq->gfp | __GFP_NOWARN);
-		rq->diag_out = kvmalloc(rq->outputsize, rq->gfp | __GFP_NOWARN);
-	}
-
 	/* two optimized fast paths only for non bigpcluster cases yet */
 	if (rq->inputsize <= PAGE_SIZE) {
 		if (nrpages_out == 1 && !rq->inplace_io) {
@@ -352,26 +310,24 @@ static int z_erofs_decompress_generic(struct z_erofs_decompress_req *rq,
 			dst = z_erofs_get_gbuf(1);
 			if (!dst) {
 				/* should not happen unless gbuf is disabled */
-				ret = -EFAULT;
-				goto out_free_diag;
+				return -EFAULT;
 			}
 
 			rq->inplace_io = false;
-			rq->dst_maptype = 3;
 			ret = alg->decompress(rq, dst);
 			if (!ret)
 				copy_from_pcpubuf(rq->out, dst, rq->pageofs_out,
 						  rq->outputsize);
 
 			z_erofs_put_gbuf(dst);
-			goto out_free_diag;
+			return ret;
 		}
 	}
 
 	/* general decoding path which can be used for all cases */
 	ret = alg->prepare_destpages(rq, pagepool);
 	if (ret < 0)
-		goto out_free_diag;
+		return ret;
 	if (ret) {
 		dst = page_address(*rq->out);
 		dst_maptype = 1;
@@ -379,25 +335,17 @@ static int z_erofs_decompress_generic(struct z_erofs_decompress_req *rq,
 	}
 
 	dst = erofs_vm_map_ram(rq->out, nrpages_out);
-	if (!dst) {
-		ret = -ENOMEM;
-		goto out_free_diag;
-	}
+	if (!dst)
+		return -ENOMEM;
 	dst_maptype = 2;
 
 dstmap_out:
-	rq->dst_maptype = dst_maptype;
 	ret = alg->decompress(rq, dst);
 
 	if (!dst_maptype)
 		kunmap_atomic(dst);
 	else if (dst_maptype == 2)
 		vm_unmap_ram(dst, nrpages_out);
-out_free_diag:
-	kvfree(rq->diag_in);
-	kvfree(rq->diag_out);
-	rq->diag_in = NULL;
-	rq->diag_out = NULL;
 	return ret;
 }
 

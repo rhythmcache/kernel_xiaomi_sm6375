@@ -245,13 +245,6 @@ LZ4LIB_API int LZ4_compress_default(const char *src, char *dst, int srcSize,
  */
 LZ4LIB_API int LZ4_decompress_safe(const char *src, char *dst,
 				   int compressedSize, int dstCapacity);
-LZ4LIB_API int LZ4_decompress_safe_generic(const char *src, char *dst,
-					   int compressedSize,
-					   int dstCapacity);
-LZ4LIB_API int LZ4_decompress_safe_partial_generic(const char *src, char *dst,
-						   int compressedSize,
-						   int targetOutputSize,
-						   int dstCapacity);
 
 /*-************************************
 *  Advanced Functions
