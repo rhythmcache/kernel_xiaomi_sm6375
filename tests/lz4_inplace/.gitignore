@@ -1,0 +1,13 @@
+*.o
+repro
+synth_repro
+synth_asan
+crafted
+debug_corrupt
+test_inplace
+test_asan
+scan_blocks
+bench
+margin48
+*.bin
+*.ref
