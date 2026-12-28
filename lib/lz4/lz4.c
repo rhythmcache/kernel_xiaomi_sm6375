@@ -3013,16 +3013,9 @@ int LZ4_decompress_safe(const char *source, char *dest, int compressedSize,
 	if (unlikely(compressedSize < 0 || maxDecompressedSize < 0))
 		return -EINVAL;
 
-#if defined(CONFIG_ARM64) && defined(CONFIG_KERNEL_MODE_NEON)
-	return (int)LZ4_arm64_decompress_safe(source, dest,
-					      (size_t)compressedSize,
-					      (size_t)maxDecompressedSize,
-					      false);
-#else
 	return LZ4_decompress_generic(source, dest, compressedSize,
 				      maxDecompressedSize, decode_full_block,
 				      noDict, (BYTE *)dest, NULL, 0);
-#endif
 }
 EXPORT_SYMBOL(LZ4_decompress_safe);
 
@@ -3034,16 +3027,9 @@ int LZ4_decompress_safe_partial(const char *src, char *dst, int compressedSize,
 	if (unlikely(compressedSize < 0 || dstCapacity < 0))
 		return -EINVAL;
 
-#if defined(CONFIG_ARM64) && defined(CONFIG_KERNEL_MODE_NEON)
-	return (int)LZ4_arm64_decompress_safe_partial(src, dst,
-						      (size_t)compressedSize,
-						      (size_t)dstCapacity,
-						      false);
-#else
 	return LZ4_decompress_generic(src, dst, compressedSize, dstCapacity,
 				      partial_decode, noDict, (BYTE *)dst, NULL,
 				      0);
-#endif
 }
 EXPORT_SYMBOL(LZ4_decompress_safe_partial);
 
@@ -3322,26 +3308,6 @@ int LZ4_decompress_safe_continue(LZ4_streamDecode_t *LZ4_streamDecode,
 	return result;
 }
 
-/*
- * Detect the LZ4 in-place decompression layout (output starts before the
- * compressed input and the two regions overlap), as used by EROFS inplace_io.
- * With overlapping buffers, lz4armv8.S must use the Done1 fixup: literal
- * writes may clobber unread input of the current sequence, so on tail bailout
- * it rewrites a synthetic zero-literal-length token at the last byte before
- * the offset and lets the C decoder finish only the match.  Without dip,
- * Done1 rewinds to the sequence start and the C decoder would re-read those
- * clobbered literals.  The single-byte store to the source is safe here
- * because the source lies inside the writable output buffer.
- */
-static inline bool lz4_inplace_overlap(const void *source, const void *dest,
-				       size_t outputSize)
-{
-	const uint8_t *s = source;
-	const uint8_t *d = dest;
-
-	return d < s && (size_t)(s - d) < outputSize;
-}
-
 LZ4_FORCE_O2 ssize_t LZ4_arm64_decompress_safe_partial(const void *source,
 						       void *dest,
 						       size_t inputSize,
@@ -3351,8 +3317,6 @@ LZ4_FORCE_O2 ssize_t LZ4_arm64_decompress_safe_partial(const void *source,
 	uint8_t *dstPtr = dest;
 	const uint8_t *srcPtr = source;
 	ssize_t ret;
-
-	dip |= lz4_inplace_overlap(source, dest, outputSize);
 
 #ifdef __ARCH_HAS_LZ4_ACCELERATOR
 	/* Go fast if we can, keeping away from the end of buffers */
@@ -3379,8 +3343,6 @@ LZ4_FORCE_O2 ssize_t LZ4_arm64_decompress_safe(const void *source, void *dest,
 	uint8_t *dstPtr = dest;
 	const uint8_t *srcPtr = source;
 	ssize_t ret;
-
-	dip |= lz4_inplace_overlap(source, dest, outputSize);
 
 #ifdef __ARCH_HAS_LZ4_ACCELERATOR
 	/* Go fast if we can, keeping away from the end of buffers */

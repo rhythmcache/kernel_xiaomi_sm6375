@@ -255,13 +255,17 @@ SYM_INNER_LABEL(Failed, SYM_L_LOCAL)
 
 /*
  * Done1: tail bailout after literals have been written and the match length
- * has been (partially) decoded.  dip (x5) must be set when src and dst
- * overlap (in-place decompression): literal writes may have clobbered the
- * current sequence's unread input, so rewrite a synthetic token with
- * literal_length == 0 and the original match-length nibble immediately before
- * the 2-byte offset and let the C fallback decode only the remaining match.
- * When dip == 0 (disjoint buffers), rewind to the sequence start instead so
- * the source buffer is never written to.
+ * has been (partially) decoded.  When dip (x5) is set, rewrite a synthetic
+ * token with literal_length == 0 and the original match-length nibble
+ * immediately before the 2-byte offset, and let the C fallback decode only
+ * the remaining match; when dip == 0, rewind to the sequence start without
+ * writing to the source buffer.
+ *
+ * NOTE: dip does NOT make this routine safe for overlapping (in-place)
+ * buffers.  Its wild copies can overwrite unread input mid-stream before
+ * Done1 is ever reached, causing Failed (-1) or corrupt output (observed on
+ * EROFS product_a blk=38682, out[5456], pofs_out=2674).  Callers with
+ * overlapping source/destination must use the pure C decoder instead.
  */
 Done1:
 	cbz	x5, Done

@@ -11,3 +11,16 @@ bench
 margin48
 *.bin
 *.ref
+find_crc
+find_failing
+find_product_block
+repro_product
+test_high_expansion
+run_ab.sh
+run_paired.sh
+profile
+bench_opt_*
+test_disjoint
+test_asan
+test_inplace
+test_high_expansion
