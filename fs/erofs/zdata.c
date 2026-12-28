@@ -1318,7 +1318,7 @@ static int z_erofs_decompress_pcluster(struct super_block *sb,
 				       struct list_head *pagepool)
 {
 	struct erofs_sb_info *const sbi = EROFS_SB(sb);
-	unsigned int i, inputsize, outputsize, llen, nr_pages;
+	unsigned int i, inputsize, outputsize, length, llen, nr_pages;
 	struct page *pages_onstack[Z_EROFS_VMAP_ONSTACK_PAGES];
 	struct page **pages, **compressed_pages, *page;
 	struct page *cpages_onstack[Z_EROFS_VMAP_ONSTACK_PAGES];
@@ -1331,7 +1331,8 @@ static int z_erofs_decompress_pcluster(struct super_block *sb,
 	cl = z_erofs_primarycollection(pcl);
 
 	mutex_lock(&cl->lock);
-	llen = pcl->length >> Z_EROFS_PCLUSTER_LENGTH_BIT;
+	length = READ_ONCE(pcl->length);
+	llen = length >> Z_EROFS_PCLUSTER_LENGTH_BIT;
 	nr_pages = PAGE_ALIGN(llen + cl->pageofs) >> PAGE_SHIFT;
 
 	if (nr_pages <= Z_EROFS_VMAP_ONSTACK_PAGES) {
@@ -1383,7 +1384,7 @@ static int z_erofs_decompress_pcluster(struct super_block *sb,
 
 	if (nr_pages << PAGE_SHIFT >= cl->pageofs + llen) {
 		outputsize = llen;
-		partial = !(pcl->length & Z_EROFS_PCLUSTER_FULL_LENGTH);
+		partial = !(length & Z_EROFS_PCLUSTER_FULL_LENGTH);
 	} else {
 		outputsize = (nr_pages << PAGE_SHIFT) - cl->pageofs;
 		partial = true;
