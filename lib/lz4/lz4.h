@@ -344,7 +344,7 @@ LZ4LIB_API int LZ4_compress_fast_extState (void* state, const char* src, char* d
  * Note 3 : 32-bit only : when 'dst' lies less than LZ4_compressBound(*srcSizePtr) bytes
  *          below the end of the address space, less input may be read.
  */
-LZ4LIB_API int LZ4_compress_destSize(const char* src, char* dst, int* srcSizePtr, int targetDstSize);
+LZ4LIB_API int LZ4_compress_destSize(const char* src, char* dst, int* srcSizePtr, int targetDstSize, void* wrkmem);
 
 /*! LZ4_decompress_safe_partial() :
  *  Decompress an LZ4 compressed block, of size 'srcSize' at position 'src',

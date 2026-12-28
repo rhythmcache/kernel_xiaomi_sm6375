@@ -27,3 +27,4 @@ test_high_expansion
 test_fast
 test_neon_handover
 test_handover_asan
+test_destsize

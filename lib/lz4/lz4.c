@@ -858,8 +858,6 @@ LZ4LIB_STATIC_API int LZ4_decompress_safe_partial_forceExtDict(const char* sourc
 extern "C" {
 #endif
 
-LZ4LIB_API int LZ4_compress (const char* src, char* dest, int srcSize);
-LZ4LIB_API int LZ4_compress_limitedOutput (const char* src, char* dest, int srcSize, int maxOutputSize);
 LZ4LIB_API int LZ4_compress_withState (void* state, const char* source, char* dest, int inputSize);
 LZ4LIB_API int LZ4_compress_limitedOutput_withState (void* state, const char* source, char* dest, int inputSize, int maxOutputSize);
 LZ4LIB_API int LZ4_compress_continue (LZ4_stream_t* LZ4_streamPtr, const char* source, char* dest, int inputSize);
@@ -1735,28 +1733,12 @@ int LZ4_compress_destSize_extState(void* state, const char* src, char* dst, int*
 }
 
 
-LZ4_SEPARATE_FUNCTION int LZ4_compress_destSize_unguarded(const char* src, char* dst, int* srcSizePtr, int targetDstSize)
-{
-    int result;
-#if (LZ4_HEAPMODE)
-    LZ4_stream_t* const ctx = (LZ4_stream_t*)ALLOC(sizeof(LZ4_stream_t));   /* malloc-calloc always properly aligned */
-    if (ctx == NULL) return 0;
-#else
-    LZ4_stream_t ctxBody;
-    LZ4_stream_t* const ctx = &ctxBody;
-#endif
-    result = LZ4_compress_destSize_extState_internal(ctx, src, dst, srcSizePtr, targetDstSize, 1);
-
-#if (LZ4_HEAPMODE)
-    FREEMEM(ctx);
-#endif
-    return result;
-}
-
-int LZ4_compress_destSize(const char* src, char* dst, int* srcSizePtr, int targetDstSize)
+int LZ4_compress_destSize(const char* src, char* dst, int* srcSizePtr,
+                          int targetDstSize, void* wrkmem)
 {
     LZ4_destSize_limitInput(dst, srcSizePtr);
-    return LZ4_compress_destSize_unguarded(src, dst, srcSizePtr, targetDstSize);
+    return LZ4_compress_destSize_extState(wrkmem, src, dst, srcSizePtr,
+                                          targetDstSize, 1);
 }
 
 
@@ -3057,14 +3039,6 @@ int LZ4_decompress_safe_partial_usingDict(const char* source, char* dest, int co
 *  Obsolete Functions
 ***************************************************/
 /* obsolete compression functions */
-int LZ4_compress_limitedOutput(const char* source, char* dest, int inputSize, int maxOutputSize)
-{
-    return LZ4_compress_default(source, dest, inputSize, maxOutputSize, NULL);
-}
-int LZ4_compress(const char* src, char* dest, int srcSize)
-{
-    return LZ4_compress_default(src, dest, srcSize, LZ4_compressBound(srcSize), NULL);
-}
 int LZ4_compress_limitedOutput_withState (void* state, const char* src, char* dst, int srcSize, int dstSize)
 {
     return LZ4_compress_fast_extState(state, src, dst, srcSize, dstSize, 1);
