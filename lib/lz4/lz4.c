@@ -3048,6 +3048,34 @@ int LZ4_decompress_safe_partial(const char *src, char *dst, int compressedSize,
 EXPORT_SYMBOL(LZ4_decompress_safe_partial);
 
 LZ4_FORCE_O2
+int LZ4_decompress_safe_generic(const char *source, char *dest,
+				int compressedSize, int maxDecompressedSize)
+{
+	if (unlikely(compressedSize < 0 || maxDecompressedSize < 0))
+		return -EINVAL;
+
+	return LZ4_decompress_generic(source, dest, compressedSize,
+				      maxDecompressedSize, decode_full_block,
+				      noDict, (BYTE *)dest, NULL, 0);
+}
+EXPORT_SYMBOL(LZ4_decompress_safe_generic);
+
+LZ4_FORCE_O2
+int LZ4_decompress_safe_partial_generic(const char *src, char *dst,
+					int compressedSize,
+					int targetOutputSize, int dstCapacity)
+{
+	dstCapacity = MIN(targetOutputSize, dstCapacity);
+	if (unlikely(compressedSize < 0 || dstCapacity < 0))
+		return -EINVAL;
+
+	return LZ4_decompress_generic(src, dst, compressedSize, dstCapacity,
+				      partial_decode, noDict, (BYTE *)dst, NULL,
+				      0);
+}
+EXPORT_SYMBOL(LZ4_decompress_safe_partial_generic);
+
+LZ4_FORCE_O2
 int LZ4_decompress_fast(const char *source, char *dest, int originalSize)
 {
 	DEBUGLOG(5, "LZ4_decompress_fast");
