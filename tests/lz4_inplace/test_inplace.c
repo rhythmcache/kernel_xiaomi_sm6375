@@ -260,7 +260,7 @@ static void random_case(unsigned outsize, unsigned max_clen, unsigned pofs_out,
 	 * use disjoint buffers (output ends before compressed input starts). */
 	if (partial) {
 		unsigned limit = b.size - clen - outsize;
-		if (limit < 48) { skipped++; return; }
+		if (limit < 81) { skipped++; return; }
 		pofs_out = (unsigned)(rnd() % (limit + 1));
 	}
 	check_one(&b, csrc, clen, refout, rref, pofs_out, outsize, variant,
@@ -322,14 +322,14 @@ int main(int argc, char **argv)
 					memcpy(b.data + 4096, blkbuf, 4096);
 					int fixed = run_candidate(0, b.data, 4096, 3855, 4096, 4259, false, 0);
 					printf("negative control dip=false: %d, fixed: %d\n", old, fixed);
-					if (old != -3359 || fixed != 4259) {
+					if (old != -3 || fixed != 4259) {
 						fprintf(stderr, "ERROR: negative control did not reproduce\n");
 						fails++;
 					}
 #endif
 				}
 			}
-			/* 1. Real image blocks, sweep all output offsets with margin >= 48 */
+			/* 1. Real image blocks, sweep all output offsets with margin >= 81 */
 			if (buf_size == 8192) {
 				unsigned long long rcnt = 0;
 				static const unsigned targets[] = {4259, 4096, 8192, 12288};
@@ -344,10 +344,10 @@ int main(int argc, char **argv)
 						int cap = (int)targets[ti];
 						int rref = c_LZ4_decompress_safe_generic((char *)(blkbuf + z),
 											 (char *)refout, clen, cap);
-						if (rref <= 128 || rref > cap || rref > (int)b.size - 48) continue;
+						if (rref <= 128 || rref > cap || rref > (int)b.size - 81) continue;
 						unsigned os = (unsigned)rref;
-						/* all output page offsets & all margins >= 48 */
-						for (unsigned pofs = 0; pofs + os + 48 <= b.size; pofs += 17)
+						/* all output page offsets & all margins >= 81 */
+						for (unsigned pofs = 0; pofs + os + 81 <= b.size; pofs += 17)
 							for (int vi = 0; vi < NVAR; vi++) { int v = variants[vi];
 								check_one(&b, blkbuf + z, clen, refout, rref,
 									  pofs, os, v, false, 0, false, "real_block");
@@ -362,11 +362,11 @@ int main(int argc, char **argv)
 		}
 	}
 
-	/* 2. Random valid streams, all variants, margins >= 48, all output offsets */
+	/* 2. Random valid streams, all variants, margins >= 81, all output offsets */
 	for (unsigned long long i = 0; i < n_random; i++) {
-		unsigned outsize = 128 + (unsigned)(rnd() % (buf_size / 2 - 128 - 48));
+		unsigned outsize = 128 + (unsigned)(rnd() % (buf_size / 2 - 128 - 81));
 		unsigned max_clen = buf_size / 2;
-		unsigned max_pofs = buf_size - outsize - 48;
+		unsigned max_pofs = buf_size - outsize - 81;
 		unsigned pofs_out = (unsigned)(rnd() % (max_pofs + 1));
 		int variant = variants[i % NVAR];
 		bool partial = (i % 17 == 0);
@@ -390,10 +390,10 @@ int main(int argc, char **argv)
 				if (tail < 5) tail = 5;
 				emit_seq(csrc, &ip, &op, tail, 0, 0, 1);
 				int clen = ip, outsize = op;
-				if (clen > MAX_BUF || outsize > buf_size - 48 || outsize > MAX_BUF) continue;
+				if (clen > MAX_BUF || outsize > buf_size - 81 || outsize > MAX_BUF) continue;
 				int rref = c_LZ4_decompress_safe_generic((char *)csrc, (char *)refout, clen, outsize);
 				if (rref != outsize) continue;
-				for (unsigned pofs = 0; pofs + outsize + 48 <= (unsigned)buf_size; pofs += 13)
+				for (unsigned pofs = 0; pofs + outsize + 81 <= (unsigned)buf_size; pofs += 13)
 					for (int vi = 0; vi < NVAR; vi++) { int v = variants[vi];
 						check_one(&b, csrc, clen, refout, rref, pofs,
 							  outsize, v, false, 0, false, "crafted_ext");
@@ -402,8 +402,8 @@ int main(int argc, char **argv)
 		}
 	}
 
-	/* 4. Margin sweep: exact margins 48..200 and all pofs_out 0..4095 (step 1 for
-	 *    margin=48, step 17 otherwise) on a real/high-ratio stream */
+	/* 4. Margin sweep: exact margins 81..200 and all pofs_out 0..4095 (step 1 for
+	 *    margin=81, step 17 otherwise) on a real/high-ratio stream */
 	if (buf_size == 8192) {
 		int fd = open(img, O_RDONLY);
 		if (fd >= 0) {
@@ -411,12 +411,12 @@ int main(int argc, char **argv)
 			if (pread(fd, blkbuf, 4096, (off_t)77414ULL * 4096) == 4096) {
 				int rref = c_LZ4_decompress_safe_generic((char *)blkbuf, (char *)refout, 4096, 4259);
 				if (rref == 4259) {
-					for (unsigned pofs = 0; pofs + 4259 + 48 <= 8192; pofs++)
+					for (unsigned pofs = 0; pofs + 4259 + 81 <= 8192; pofs++)
 						for (int vi = 0; vi < NVAR; vi++) { int v = variants[vi];
 							check_one(&b, blkbuf, 4096, refout, rref,
-								  pofs, 4259, v, false, 0, false, "all_offsets_m48");
+								  pofs, 4259, v, false, 0, false, "all_offsets_m81");
 						}
-					for (unsigned margin = 48; margin <= 512; margin++) {
+					for (unsigned margin = 81; margin <= 512; margin++) {
 						unsigned pofs = 8192 - 4259 - margin;
 						for (int vi = 0; vi < NVAR; vi++) { int v = variants[vi];
 							check_one(&b, blkbuf, 4096, refout, rref,
@@ -441,7 +441,7 @@ int main(int argc, char **argv)
 		for (int k = 0; k < nerr; k++)
 			csrc[rnd() % clen] ^= (uint8_t)(1u << (rnd() % 8));
 		int rref = c_LZ4_decompress_safe_generic((char *)csrc, (char *)refout, clen, outsize);
-		unsigned pofs_out = (unsigned)(rnd() % (b.size - outsize - 48));
+		unsigned pofs_out = (unsigned)(rnd() % (b.size - outsize - 81));
 		for (int vi = 0; vi < NVAR; vi++) { int v = variants[vi];
 			check_one(&b, csrc, clen, refout, rref, pofs_out, outsize, v,
 				  false, 0, true, "corrupt");

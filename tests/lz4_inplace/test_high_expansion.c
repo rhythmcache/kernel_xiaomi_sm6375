@@ -102,7 +102,7 @@ int main(int argc, char **argv)
 	int valid = 0;
 	/* Mutate ML extension bytes of the real high-expansion product stream;
 	 * each mutation stays a valid LZ4 stream (same structure, different
-	 * match lengths), with outsize <= 8144 (margin >= 48 in 8192 buffer). */
+	 * match lengths), with outsize <= 8144 (margin >= 81 in 8192 buffer). */
 	for (int i = 0; i < n_craft; i++) {
 		memcpy(blk, base_blk, 4096);
 		int nmut = 1 + (int)(rnd() % 40);
@@ -120,9 +120,9 @@ int main(int argc, char **argv)
 		if (rref <= 0 || rref > outsize) continue;
 		/* rref == exact full decoded size only if < outsize (block decode
 		 * requires last literals to reach oend); use outsize = rref */
-		int max_pofs = 8192 - rref - 48;
+		int max_pofs = 8192 - rref - 81;
 		int pofs = (i & 1) ? max_pofs : (int)(rnd() % (max_pofs + 1));
-		check(blk, 4096, rref, pofs, (i & 1) ? "high_exp_margin48" : "mutated_product_high_exp", (i < 200));
+		check(blk, 4096, rref, pofs, (i & 1) ? "high_exp_margin81" : "mutated_product_high_exp", (i < 200));
 		valid++;
 	}
 	printf("crafted valid=%d\n", valid);

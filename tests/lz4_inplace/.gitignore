@@ -24,3 +24,6 @@ test_disjoint
 test_asan
 test_inplace
 test_high_expansion
+test_fast
+test_neon_handover
+test_handover_asan
