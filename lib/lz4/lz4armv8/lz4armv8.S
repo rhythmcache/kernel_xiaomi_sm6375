@@ -253,6 +253,16 @@ SYM_INNER_LABEL(Failed, SYM_L_LOCAL)
 	mov	tmp, #-1
 	b	Exit_here
 
+/*
+ * Done1: tail bailout after literals have been written and the match length
+ * has been (partially) decoded.  dip (x5) must be set when src and dst
+ * overlap (in-place decompression): literal writes may have clobbered the
+ * current sequence's unread input, so rewrite a synthetic token with
+ * literal_length == 0 and the original match-length nibble immediately before
+ * the 2-byte offset and let the C fallback decode only the remaining match.
+ * When dip == 0 (disjoint buffers), rewind to the sequence start instead so
+ * the source buffer is never written to.
+ */
 Done1:
 	cbz	x5, Done
 	sub	save_src, offset_src_ptr, #1

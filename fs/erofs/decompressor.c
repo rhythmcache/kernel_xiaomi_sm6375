@@ -101,20 +101,34 @@ static int z_erofs_oneshot_prepare_dstpages(struct z_erofs_decompress_req *rq,
 }
 
 static void *z_erofs_handle_inplace_io(struct z_erofs_decompress_req *rq,
-			void *inpage, unsigned int *inputmargin, int *maptype)
+			void *inpage, void *out, unsigned int *inputmargin,
+			int *maptype, bool support_0padding)
 {
-	unsigned int nrpages_in, total;
+	unsigned int nrpages_in, nrpages_out;
+	unsigned int ofull, oend, inputsize, total, i;
 	struct page **in;
 	void *src, *tmp;
 
-	nrpages_in = PAGE_ALIGN(rq->pageofs_in + rq->inputsize) >> PAGE_SHIFT;
+	inputsize = rq->inputsize;
+	nrpages_in = PAGE_ALIGN(rq->pageofs_in + inputsize) >> PAGE_SHIFT;
+	oend = rq->pageofs_out + rq->outputsize;
+	ofull = PAGE_ALIGN(oend);
+	nrpages_out = ofull >> PAGE_SHIFT;
 
-	/*
-	 * Copy overlapping input to the bounce buffer first; lz4armv8.S
-	 * rewinds src_ptr on tail bailout after writing literals in-place.
-	 */
-	if (rq->inplace_io)
-		goto docopy;
+	if (rq->inplace_io) {
+		if (rq->partial_decoding || !support_0padding ||
+		    nrpages_out < nrpages_in ||
+		    ofull - oend < LZ4_DECOMPRESS_INPLACE_MARGIN(inputsize))
+			goto docopy;
+
+		for (i = 0; i < nrpages_in; ++i)
+			if (rq->out[nrpages_out - nrpages_in + i] !=
+			    rq->in[i])
+				goto docopy;
+		kunmap_atomic(inpage);
+		*maptype = 3;
+		return out + ((nrpages_out - nrpages_in) << PAGE_SHIFT);
+	}
 
 	if (nrpages_in <= 1) {
 		*maptype = 0;
@@ -186,7 +200,8 @@ static int z_erofs_lz4_decompress(struct z_erofs_decompress_req *rq, u8 *dst)
 	}
 
 	rq->inputsize -= inputmargin - rq->pageofs_in;
-	src = z_erofs_handle_inplace_io(rq, headpage, &inputmargin, &maptype);
+	src = z_erofs_handle_inplace_io(rq, headpage, dst, &inputmargin,
+					&maptype, support_0padding);
 	if (IS_ERR(src))
 		return PTR_ERR(src);
 
