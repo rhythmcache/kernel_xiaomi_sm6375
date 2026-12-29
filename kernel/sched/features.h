@@ -31,9 +31,6 @@ SCHED_FEAT(CACHE_HOT_BUDDY, false)
  * competition and can burn off their negative lag. When they get selected
  * they'll have positive lag by definition.
  *
- * Default off for this backport: enable via
- * /sys/kernel/debug/sched/features DELAY_DEQUEUE.
- *
  * DELAY_ZERO clips the lag on dequeue (or wakeup) to 0.
  */
 SCHED_FEAT(DELAY_DEQUEUE, true)
