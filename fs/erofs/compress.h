@@ -25,8 +25,6 @@ struct z_erofs_decompress_req {
 	unsigned int alg;
 	bool inplace_io, partial_decoding;
 	gfp_t gfp;	/* allocation flags for extra temporary buffers */
-	void *diag_in, *diag_out;
-	unsigned int dst_maptype;
 };
 
 /* some special page->private (unsigned long, see below) */
