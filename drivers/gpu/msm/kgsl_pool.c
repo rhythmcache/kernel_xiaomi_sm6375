@@ -336,9 +336,6 @@ static int kgsl_get_page_size(size_t size, unsigned int align)
 {
 	size_t pool;
 
-	if (!size)
-		return 0;
-
 	for (pool = SZ_1M; pool > PAGE_SIZE; pool >>= 1)
 		if ((align >= ilog2(pool)) && (size >= pool) &&
 			kgsl_pool_available(pool))
@@ -368,13 +365,14 @@ static int kgsl_pool_alloc_page(int *page_size, struct page **pages,
 	int order = get_order(*page_size);
 	int pool_idx;
 	size_t size = 0;
-	gfp_t gfp_mask = (kgsl_gfp_mask(order) | __GFP_ZERO);
 
 	if ((pages == NULL) || pages_len < (*page_size >> PAGE_SHIFT))
 		return -EINVAL;
 
 	/* If the pool is not configured get pages from the system */
 	if (!kgsl_num_pools) {
+		gfp_t gfp_mask = kgsl_gfp_mask(order);
+
 		page = alloc_pages(gfp_mask, order);
 		if (page == NULL) {
 			/* Retry with lower order pages */
@@ -386,7 +384,6 @@ static int kgsl_pool_alloc_page(int *page_size, struct page **pages,
 		}
 
 		trace_kgsl_pool_alloc_page_system(order);
-		kgsl_pool_sync_for_device(dev, page, PAGE_SIZE << order);
 		goto done;
 	}
 
@@ -401,11 +398,12 @@ static int kgsl_pool_alloc_page(int *page_size, struct page **pages,
 			 * Fall back to direct allocation in case
 			 * pool with zero order is not present
 			 */
+			gfp_t gfp_mask = kgsl_gfp_mask(order);
+
 			page = alloc_pages(gfp_mask, order);
 			if (page == NULL)
 				return -ENOMEM;
 			trace_kgsl_pool_alloc_page_system(order);
-			kgsl_pool_sync_for_device(dev, page, PAGE_SIZE << order);
 			goto done;
 		}
 	}
@@ -415,6 +413,8 @@ static int kgsl_pool_alloc_page(int *page_size, struct page **pages,
 
 	/* Allocate a new page if not allocated from pool */
 	if (page == NULL) {
+		gfp_t gfp_mask = kgsl_gfp_mask(order);
+
 		page = alloc_pages(gfp_mask, order);
 
 		if (!page) {
@@ -428,13 +428,11 @@ static int kgsl_pool_alloc_page(int *page_size, struct page **pages,
 		}
 
 		trace_kgsl_pool_alloc_page_system(order);
-		kgsl_pool_sync_for_device(dev, page, PAGE_SIZE << order);
-		goto done;
 	}
 
+done:
 	_kgsl_pool_zero_page(page, order, dev);
 
-done:
 	for (j = 0; j < (*page_size >> PAGE_SHIFT); j++) {
 		p = nth_page(page, j);
 		pages[pcount] = p;
