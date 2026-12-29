@@ -1249,8 +1249,15 @@ uclamp_update_active(struct task_struct *p)
 	 * affecting a valid clamp bucket, the next time it's enqueued,
 	 * it will already see the updated clamp bucket value.
 	 */
-	for_each_clamp_id(clamp_id)
-		uclamp_rq_reinc_id(rq, p, clamp_id);
+	/*
+	 * A delayed task has already had its clamp removed at sleep dequeue
+	 * time; re-incrementing it here would leak a sleeping task's clamp
+	 * into the runqueue until a later enqueue/dequeue cycle.
+	 */
+	if (!p->se.sched_delayed) {
+		for_each_clamp_id(clamp_id)
+			uclamp_rq_reinc_id(rq, p, clamp_id);
+	}
 
 	task_rq_unlock(rq, p, &rf);
 }
