@@ -4552,6 +4552,7 @@ static void set_delayed(struct sched_entity *se)
 		struct cfs_rq *cfs_rq = cfs_rq_of(se);
 
 		cfs_rq->h_nr_delayed++;
+		WARN_ON_ONCE(cfs_rq->h_nr_delayed < 0);
 		if (cfs_rq_throttled(cfs_rq))
 			break;
 	}
@@ -4574,6 +4575,7 @@ static void clear_delayed(struct sched_entity *se)
 		struct cfs_rq *cfs_rq = cfs_rq_of(se);
 
 		cfs_rq->h_nr_delayed--;
+		WARN_ON_ONCE(cfs_rq->h_nr_delayed < 0);
 		if (cfs_rq_throttled(cfs_rq))
 			break;
 	}
@@ -5661,6 +5663,33 @@ static inline void unthrottle_offline_cfs_rqs(struct rq *rq) {}
  * CFS operations on tasks:
  */
 
+static inline unsigned int cfs_h_nr_delayed(struct rq *rq)
+{
+	int delayed = READ_ONCE(rq->cfs.h_nr_delayed);
+	unsigned int running = READ_ONCE(rq->nr_running);
+
+	/*
+	 * A final delayed dequeue drops nr_running slightly before clearing
+	 * h_nr_delayed; clamp unlocked readers against transient underflow.
+	 */
+	return delayed > 0 ? min((unsigned int)delayed, running) : 0;
+}
+
+static inline unsigned int cfs_h_nr_runnable(struct rq *rq)
+{
+	unsigned int running = READ_ONCE(rq->cfs.h_nr_running);
+	unsigned int delayed = cfs_h_nr_delayed(rq);
+
+	return running > delayed ? running - delayed : 0;
+}
+
+static inline unsigned int rq_nr_non_delayed(struct rq *rq)
+{
+	unsigned int nr_running = READ_ONCE(rq->nr_running);
+
+	return nr_running - min(cfs_h_nr_delayed(rq), nr_running);
+}
+
 #ifdef CONFIG_SCHED_HRTICK
 static void hrtick_start_fair(struct rq *rq, struct task_struct *p)
 {
@@ -5668,7 +5697,7 @@ static void hrtick_start_fair(struct rq *rq, struct task_struct *p)
 
 	SCHED_WARN_ON(task_rq(p) != rq);
 
-	if ((rq->cfs.h_nr_running - rq->cfs.h_nr_delayed) > 1) {
+	if (cfs_h_nr_runnable(rq) > 1) {
 		u64 slice = se->slice;
 		u64 ran = se->sum_exec_runtime - se->prev_sum_exec_runtime;
 		s64 delta = slice - ran;
@@ -5780,10 +5809,15 @@ enqueue_task_fair(struct rq *rq, struct task_struct *p, int flags)
 	      (task_on_rq_migrating(p) || (flags & ENQUEUE_RESTORE))))
 		util_est_enqueue(&rq->cfs, p);
 
+	WARN_ON_ONCE((flags & ENQUEUE_DELAYED) && !se->sched_delayed);
+
 	if ((flags & ENQUEUE_DELAYED) || (se->sched_delayed && se->on_rq)) {
 		requeue_delayed_entity(se);
 		return;
 	}
+
+	/* Wakeup of delayed tasks must be handled above. */
+	WARN_ON_ONCE(!task_new && se->sched_delayed);
 
 	/*
 	 * If in_iowait is set, the code below may not trigger any cpufreq
@@ -5911,6 +5945,7 @@ static int dequeue_entities(struct rq *rq, struct sched_entity *se, int flags)
 		cfs_rq->h_nr_running--;
 		cfs_rq->idle_h_nr_running -= idle_h_nr_running;
 		cfs_rq->h_nr_delayed -= h_nr_delayed;
+		WARN_ON_ONCE(cfs_rq->h_nr_delayed < 0);
 
 		/* end evaluation on encountering a throttled cfs_rq */
 		if (cfs_rq_throttled(cfs_rq))
@@ -5941,6 +5976,7 @@ static int dequeue_entities(struct rq *rq, struct sched_entity *se, int flags)
 		cfs_rq->h_nr_running--;
 		cfs_rq->idle_h_nr_running -= idle_h_nr_running;
 		cfs_rq->h_nr_delayed -= h_nr_delayed;
+		WARN_ON_ONCE(cfs_rq->h_nr_delayed < 0);
 
 		/* end evaluation on encountering a throttled cfs_rq */
 		if (cfs_rq_throttled(cfs_rq))
@@ -6013,19 +6049,18 @@ static struct {
 
 #endif /* CONFIG_NO_HZ_COMMON */
 
-static inline unsigned int cfs_h_nr_delayed(struct rq *rq)
-{
-	/* This tree's h_nr_delayed directly counts delayed tasks. */
-	return rq->cfs.h_nr_delayed;
-}
-
 /* CPU only has SCHED_IDLE tasks enqueued */
 static int sched_idle_cpu(int cpu)
 {
 	struct rq *rq = cpu_rq(cpu);
-	unsigned int nr = rq->nr_running - cfs_h_nr_delayed(rq);
+	unsigned int nr_running = READ_ONCE(rq->nr_running);
+	unsigned int idle_h_nr_running = READ_ONCE(rq->cfs.idle_h_nr_running);
 
-	return unlikely(nr == rq->cfs.idle_h_nr_running && nr);
+	/*
+	 * Both nr_running and idle_h_nr_running include delayed-dequeued
+	 * tasks, so compare them directly (as mainline does with h_nr_idle).
+	 */
+	return unlikely(nr_running == idle_h_nr_running && nr_running);
 }
 
 static unsigned long cpu_runnable_load(struct rq *rq)
@@ -6041,8 +6076,7 @@ static unsigned long capacity_of(int cpu)
 static unsigned long cpu_avg_load_per_task(int cpu)
 {
 	struct rq *rq = cpu_rq(cpu);
-	unsigned long nr_running = READ_ONCE(rq->cfs.h_nr_running) -
-				   READ_ONCE(rq->cfs.h_nr_delayed);
+	unsigned long nr_running = cfs_h_nr_runnable(rq);
 	unsigned long load_avg = cpu_runnable_load(rq);
 
 	if (nr_running)
@@ -6131,7 +6165,7 @@ wake_affine_idle(int this_cpu, int prev_cpu, int sync)
 	if (sync) {
 		struct rq *rq = cpu_rq(this_cpu);
 
-		if ((rq->nr_running - cfs_h_nr_delayed(rq)) == 1)
+		if (rq_nr_non_delayed(rq) == 1)
 			return this_cpu;
 	}
 
@@ -8834,8 +8868,7 @@ static inline void update_sg_lb_stats(struct lb_env *env,
 
 		sgs->group_load += cpu_runnable_load(rq);
 		sgs->group_util += cpu_util(i);
-		sgs->sum_nr_running += rq->cfs.h_nr_running -
-				       cfs_h_nr_delayed(rq);
+		sgs->sum_nr_running += cfs_h_nr_runnable(rq);
 
 		nr_running = rq->nr_running;
 		if (nr_running > 1)
