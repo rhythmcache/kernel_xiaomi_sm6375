@@ -483,6 +483,11 @@ struct sched_entity {
 	struct cfs_rq			*my_q;
 #endif
 
+	/* Per-entity runnable-time average (mainline runnable_avg); fits in
+	 * the existing alignment padding before the cacheline-aligned avg.
+	 */
+	u64				runnable_sum;
+
 #ifdef CONFIG_SMP
 	/*
 	 * Per entity load average tracking.

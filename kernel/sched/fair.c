@@ -1033,6 +1033,7 @@ void init_entity_runnable_average(struct sched_entity *se)
 	struct sched_avg *sa = &se->avg;
 
 	memset(sa, 0, sizeof(*sa));
+	se->runnable_sum = 0;
 
 	/*
 	 * Tasks are initialized with full load to be seen as heavy tasks until
@@ -1110,6 +1111,9 @@ void post_init_entity_util_avg(struct task_struct *p)
 		se->avg.last_update_time = cfs_rq_clock_pelt(cfs_rq);
 		return;
 	}
+
+	se->runnable_sum = (u64)sa->util_avg *
+			   (LOAD_AVG_MAX - 1024 + sa->period_contrib);
 
 	attach_entity_cfs_rq(se);
 }
@@ -3893,6 +3897,8 @@ update_cfs_rq_load_avg(u64 now, struct cfs_rq *cfs_rq)
 static void attach_entity_load_avg(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
 {
 	u32 divider = LOAD_AVG_MAX - 1024 + cfs_rq->avg.period_contrib;
+	u64 runnable = div_u64(se->runnable_sum,
+			       LOAD_AVG_MAX - 1024 + se->avg.period_contrib);
 
 	/*
 	 * When we attach the @se to the @cfs_rq, we must align the decay
@@ -3911,6 +3917,7 @@ static void attach_entity_load_avg(struct cfs_rq *cfs_rq, struct sched_entity *s
 	 * _sum a little.
 	 */
 	se->avg.util_sum = se->avg.util_avg * divider;
+	se->runnable_sum = runnable * divider;
 
 	se->avg.load_sum = divider;
 	if (se_weight(se)) {
@@ -4128,24 +4135,19 @@ static inline void util_est_dequeue(struct cfs_rq *cfs_rq,
 
 #define UTIL_EST_MARGIN (SCHED_CAPACITY_SCALE / 100)
 
-/*
- * Check if a (signed) value is within a specified (unsigned) margin,
- * based on the observation that:
- *
- *     abs(x) < y := (unsigned)(x + y - 1) < (2 * y - 1)
- *
- * NOTE: this only works when value + maring < INT_MAX.
- */
-static inline bool within_margin(int value, int margin)
+static inline bool task_had_to_wait(struct task_struct *p)
 {
-	return ((unsigned int)(value + margin - 1) < (2 * margin - 1));
+	u32 divider = LOAD_AVG_MAX - 1024 + p->se.avg.period_contrib;
+	unsigned long util = READ_ONCE(p->se.avg.util_sum) / divider;
+	unsigned long runnable = div_u64(READ_ONCE(p->se.runnable_sum), divider);
+
+	return util + UTIL_EST_MARGIN < runnable;
 }
 
-static inline void util_est_update(struct cfs_rq *cfs_rq,
-				   struct task_struct *p,
+static inline void util_est_update(struct task_struct *p,
 				   bool task_sleep)
 {
-	long last_ewma_diff, last_enqueued_diff;
+	unsigned int enqueued, last_ewma_diff;
 	struct util_est ue;
 
 	if (!sched_feat(UTIL_EST))
@@ -4166,39 +4168,32 @@ static inline void util_est_update(struct cfs_rq *cfs_rq,
 	if (ue.enqueued & UTIL_AVG_UNCHANGED)
 		return;
 
-	last_enqueued_diff = ue.enqueued;
+	/* Get utilization at dequeue */
+	enqueued = task_util(p);
 
 	/*
 	 * Reset EWMA on utilization increases, the moving average is used only
 	 * to smooth utilization decreases.
 	 */
-	ue.enqueued = task_util(p);
-	if (sched_feat(UTIL_EST_FASTUP)) {
-		if (ue.ewma < ue.enqueued) {
-			ue.ewma = ue.enqueued;
-			goto done;
-		}
+	if (ue.ewma <= enqueued) {
+		ue.ewma = enqueued;
+		goto done;
 	}
 
 	/*
-	 * Skip update of task's estimated utilization when its members are
-	 * already ~1% close to its last activation value.
+	 * Skip update of task's estimated utilization when it is already
+	 * ~1% close to its last activation value.
 	 */
-	last_ewma_diff = ue.enqueued - ue.ewma;
-	last_enqueued_diff -= ue.enqueued;
-	if (within_margin(last_ewma_diff, UTIL_EST_MARGIN)) {
-		if (!within_margin(last_enqueued_diff, UTIL_EST_MARGIN))
-			goto done;
-
-		return;
-	}
+	last_ewma_diff = ue.ewma - enqueued;
+	if (last_ewma_diff < UTIL_EST_MARGIN)
+		goto done;
 
 	/*
-	 * To avoid overestimation of actual task utilization, skip updates if
-	 * we cannot grant there is idle time in this CPU.
+	 * To avoid underestimate of task utilization, skip updates of EWMA if
+	 * we cannot grant that thread got all CPU time it wanted.
 	 */
-	if (task_util(p) > capacity_orig_of(cpu_of(rq_of(cfs_rq))))
-		return;
+	if (task_had_to_wait(p))
+		goto done;
 
 	/*
 	 * Update Task's estimated utilization
@@ -4211,17 +4206,17 @@ static inline void util_est_update(struct cfs_rq *cfs_rq,
 	 *  ewma(t) = w *  task_util(p) + (1-w) * ewma(t-1)
 	 *          = w *  task_util(p) +         ewma(t-1)  - w * ewma(t-1)
 	 *          = w * (task_util(p) -         ewma(t-1)) +     ewma(t-1)
-	 *          = w * (      last_ewma_diff            ) +     ewma(t-1)
-	 *          = w * (last_ewma_diff  +  ewma(t-1) / w)
+	 *          = w * (     -last_ewma_diff            ) +     ewma(t-1)
+	 *          = w * (-last_ewma_diff  +  ewma(t-1) / w)
 	 *
 	 * Where 'w' is the weight of new samples, which is configured to be
 	 * 0.25, thus making w=1/4 ( >>= UTIL_EST_WEIGHT_SHIFT)
 	 */
 	ue.ewma <<= UTIL_EST_WEIGHT_SHIFT;
-	ue.ewma  += last_ewma_diff;
+	ue.ewma  -= last_ewma_diff;
 	ue.ewma >>= UTIL_EST_WEIGHT_SHIFT;
 done:
-	ue.enqueued |= UTIL_AVG_UNCHANGED;
+	ue.enqueued = enqueued | UTIL_AVG_UNCHANGED;
 	WRITE_ONCE(p->se.avg.util_est, ue);
 }
 
@@ -4282,8 +4277,7 @@ static inline void
 util_est_dequeue(struct cfs_rq *cfs_rq, struct task_struct *p) {}
 
 static inline void
-util_est_update(struct cfs_rq *cfs_rq, struct task_struct *p,
-		bool task_sleep) {}
+util_est_update(struct task_struct *p, bool task_sleep) {}
 
 static inline void update_misfit_status(struct task_struct *p, struct rq *rq) {}
 
@@ -6024,11 +6018,11 @@ static void dequeue_task_fair(struct rq *rq, struct task_struct *p, int flags)
 		util_est_dequeue(&rq->cfs, p);
 
 	if (dequeue_entities(rq, &p->se, flags) < 0) {
-		util_est_update(&rq->cfs, p, DEQUEUE_SLEEP);
+		util_est_update(p, DEQUEUE_SLEEP);
 		return;
 	}
 
-	util_est_update(&rq->cfs, p, flags & DEQUEUE_SLEEP);
+	util_est_update(p, flags & DEQUEUE_SLEEP);
 	hrtick_update(rq);
 }
 
