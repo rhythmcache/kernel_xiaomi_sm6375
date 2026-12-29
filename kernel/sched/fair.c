@@ -4343,18 +4343,26 @@ place_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
 	 */
 	if (sched_feat(PLACE_LAG) && cfs_rq->nr_running && se->vlag) {
 		struct sched_entity *curr = cfs_rq->curr;
-		unsigned long load;
+		unsigned long load, weight;
 
 		lag = se->vlag;
 
 		load = cfs_rq->avg_load;
 		if (curr && curr->on_rq)
 			load += scale_load_down(curr->load.weight);
-
-		lag *= load + scale_load_down(se->load.weight);
 		if (WARN_ON_ONCE(!load))
 			load = 1;
-		lag = div_s64(lag, load);
+
+		weight = scale_load_down(se->load.weight);
+
+		/*
+		 * Rewrite, because the product (load + weight) * lag might
+		 * overflow s64 before the division:
+		 *
+		 *   lag = (load + weight)*lag / load
+		 *       = lag + weight*lag / load
+		 */
+		lag += div_s64(lag * (s64)weight, (s64)load);
 	}
 
 	se->vruntime = vruntime - lag;
