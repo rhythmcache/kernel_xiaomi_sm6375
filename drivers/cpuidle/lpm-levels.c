@@ -98,7 +98,7 @@ static void cluster_prepare(struct lpm_cluster *cluster,
 
 #ifdef CONFIG_DRM_PANEL
 static bool __read_mostly sleep_disabled = true;
-module_param_named(sleep_disabled, sleep_disabled, bool, 0444);
+module_param_named(sleep_disabled, sleep_disabled, bool, 0644);
 
 static int lpm_drm_panel_notify(struct notifier_block *nb,
 		unsigned long val, void *ptr)
