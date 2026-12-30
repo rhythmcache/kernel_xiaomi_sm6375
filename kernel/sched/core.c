@@ -1505,9 +1505,6 @@ static inline void enqueue_task(struct rq *rq, struct task_struct *p, int flags)
 	uclamp_rq_inc(rq, p, flags);
 
 	p->sched_class->enqueue_task(rq, p, flags);
-#ifdef CONFIG_SPRD_ROTATION_TASK
-	p->last_enqueue_ts = sched_ktime_clock();
-#endif
 
 	trace_android_rvh_enqueue_task(rq, p);
 }
@@ -1979,7 +1976,7 @@ void set_task_cpu(struct task_struct *p, unsigned int new_cpu)
 	__set_task_cpu(p, new_cpu);
 }
 
-#if defined(CONFIG_NUMA_BALANCING) || defined(CONFIG_SPRD_ROTATION_TASK)
+#ifdef CONFIG_NUMA_BALANCING
 static void __migrate_swap_task(struct task_struct *p, int cpu)
 {
 	if (task_on_rq_queued(p)) {
@@ -2094,7 +2091,7 @@ int migrate_swap(struct task_struct *cur, struct task_struct *p,
 out:
 	return ret;
 }
-#endif /* CONFIG_NUMA_BALANCING || CONFIG_SPRD_ROTATION_TASK */
+#endif /* CONFIG_NUMA_BALANCING */
 
 /*
  * wait_task_inactive - wait for a thread to unschedule.
@@ -3371,9 +3368,6 @@ void wake_up_new_task(struct task_struct *p)
 	update_rq_clock(rq);
 	post_init_entity_util_avg(p);
 
-#ifdef CONFIG_SPRD_ROTATION_TASK
-	p->last_enqueue_ts = sched_ktime_clock();
-#endif
 	activate_task(rq, p, ENQUEUE_NOCLOCK | ENQUEUE_INITIAL);
 	trace_sched_wakeup_new(p);
 	check_preempt_curr(rq, p, WF_FORK);
@@ -3994,11 +3988,6 @@ unsigned long long task_sched_runtime(struct task_struct *p)
 	return ns;
 }
 
-#ifdef CONFIG_SPRD_ROTATION_TASK
-static DEFINE_RAW_SPINLOCK(rotation_lock);
-static atomic_t sprd_limit = ATOMIC_INIT(0);
-#endif
-
 /*
  * This function gets called by the timer code, with HZ frequency.
  * We call it with interrupts disabled.
@@ -4025,17 +4014,6 @@ void scheduler_tick(void)
 #ifdef CONFIG_SMP
 	rq->idle_balance = idle_cpu(cpu);
 	trigger_load_balance(rq);
-#endif
-
-#ifdef CONFIG_SPRD_ROTATION_TASK
-	if (!cpumask_test_cpu(cpu, &min_cap_cpu_mask)) {
-		if (atomic_inc_return(&sprd_limit) > CONFIG_NR_CPUS / 2) {
-			atomic_set(&sprd_limit, 0);
-			raw_spin_lock(&rotation_lock);
-			check_for_task_rotation();
-			raw_spin_unlock(&rotation_lock);
-		}
-	}
 #endif
 
 	trace_android_vh_scheduler_tick(rq);
