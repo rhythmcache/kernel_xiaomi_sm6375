@@ -1,4 +1,4 @@
 [submodule "KernelSU"]
 	path = KernelSU
 	url = https://github.com/rhythmcache/SukiSU-Ultra.git
-	branch = builtin
+	branch = feat/mmd-testing
