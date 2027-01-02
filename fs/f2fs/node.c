@@ -3115,7 +3115,7 @@ static inline void load_free_nid_bitmap(struct f2fs_sb_info *sbi)
 {
 	struct f2fs_nm_info *nm_i = NM_I(sbi);
 	unsigned int i = 0;
-	nid_t nid, last_nid;
+	unsigned char *free_nid_bitmap;
 
 	if (!enabled_nat_bits(sbi, NULL))
 		return;
@@ -3127,12 +3127,13 @@ static inline void load_free_nid_bitmap(struct f2fs_sb_info *sbi)
 
 		__set_bit_le(i, nm_i->nat_block_bitmap);
 
-		nid = i * NAT_ENTRY_PER_BLOCK;
-		last_nid = nid + NAT_ENTRY_PER_BLOCK;
-
+		free_nid_bitmap = nm_i->free_nid_bitmap[i];
 		spin_lock(&NM_I(sbi)->nid_list_lock);
-		for (; nid < last_nid; nid++)
-			update_free_nid_bitmap(sbi, nid, true, true);
+		memset(free_nid_bitmap, 0xff,
+		       NAT_ENTRY_PER_BLOCK / BITS_PER_BYTE);
+		free_nid_bitmap[NAT_ENTRY_PER_BLOCK / BITS_PER_BYTE] |=
+			(1U << (NAT_ENTRY_PER_BLOCK % BITS_PER_BYTE)) - 1;
+		nm_i->free_nid_count[i] = NAT_ENTRY_PER_BLOCK;
 		spin_unlock(&NM_I(sbi)->nid_list_lock);
 	}
 

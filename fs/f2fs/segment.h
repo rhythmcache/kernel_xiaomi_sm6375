@@ -5,6 +5,7 @@
  * Copyright (c) 2012 Samsung Electronics Co., Ltd.
  *             http://www.samsung.com/
  */
+#include <linux/string.h>
 #include <linux/blkdev.h>
 #include <linux/backing-dev.h>
 
@@ -692,24 +693,10 @@ static inline void verify_fio_blkaddr(struct f2fs_io_info *fio)
 static inline int check_block_count(struct f2fs_sb_info *sbi,
 		int segno, struct f2fs_sit_entry *raw_sit)
 {
-	bool is_valid  = test_bit_le(0, raw_sit->valid_map) ? true : false;
-	int valid_blocks = 0;
-	int cur_pos = 0, next_pos;
+	int valid_blocks;
 
 	/* check bitmap with valid block count */
-	do {
-		if (is_valid) {
-			next_pos = find_next_zero_bit_le(&raw_sit->valid_map,
-					sbi->blocks_per_seg,
-					cur_pos);
-			valid_blocks += next_pos - cur_pos;
-		} else
-			next_pos = find_next_bit_le(&raw_sit->valid_map,
-					sbi->blocks_per_seg,
-					cur_pos);
-		cur_pos = next_pos;
-		is_valid = !is_valid;
-	} while (cur_pos < sbi->blocks_per_seg);
+	valid_blocks = memweight(raw_sit->valid_map, SIT_VBLOCK_MAP_SIZE);
 
 	if (unlikely(GET_SIT_VBLOCKS(raw_sit) != valid_blocks)) {
 		f2fs_err(sbi, "Mismatch valid blocks %d vs. %d",
