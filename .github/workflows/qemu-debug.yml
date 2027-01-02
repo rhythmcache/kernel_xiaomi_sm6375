@@ -168,7 +168,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [mm, f2fs, torture, net, selftest, zram, erofs]
+        suite: [mm, f2fs, xfstests, torture, net, selftest, zram, erofs]
 
     steps:
       - name: Download kernel artifacts
@@ -214,6 +214,16 @@ jobs:
             sudo mkdir -p rootfs/opt/erofs-test rootfs/mnt/erofs
             sh artifacts/erofs_stress.sh --prep erofs_imgs
             sudo cp erofs_imgs/*.img erofs_imgs/*.skip erofs_imgs/manifest.sha256 rootfs/opt/erofs-test/ 2>/dev/null || true
+          fi
+          if [ "${{ matrix.suite }}" = "xfstests" ]; then
+            sudo chroot rootfs /bin/sh -c "apk add --no-cache bash bc coreutils diffutils file findutils gawk grep hexdump lz4 perl psmisc python3 sed tar xz zstd acl attr quota-tools xfsprogs"
+            curl -fsSL https://github.com/kdave/xfstests/archive/refs/tags/v2026.05.17.tar.gz -o xfstests.tar.gz
+            sudo mkdir -p rootfs/opt/xfstests
+            sudo tar -xzf xfstests.tar.gz -C rootfs/opt/xfstests --strip-components=1
+            sudo chroot rootfs /bin/sh -c "apk add --no-cache autoconf automake bison flex gcc gettext-dev gdbm-dev libaio-dev libcap-dev libtool liburing-dev linux-headers m4 make musl-dev pkgconf util-linux-dev xfsprogs-dev acl-dev attr-dev"
+            sudo chroot rootfs /bin/sh -c "cd /opt/xfstests && make -j$(nproc) && make install"
+            sudo chroot rootfs /bin/sh -c "rm -rf /opt/xfstests"
+            sudo chroot rootfs /bin/sh -c "addgroup -g 1000 fsgqa 2>/dev/null || true; adduser -D -u 1000 -G fsgqa fsgqa 2>/dev/null || true; adduser -D -u 1001 -G fsgqa fsgqa2 2>/dev/null || true"
           fi
           sudo rm -f rootfs/etc/resolv.conf
 
@@ -266,6 +276,21 @@ jobs:
               fi
               if [ "$RC" -eq 0 ]; then
                 fsck.f2fs -f "$F2FS_DEV" || RC=$?
+              fi
+              ;;
+            xfstests)
+              mkdir -p /mnt/test /mnt/scratch
+              printf '%s\n' \
+                'export TEST_DEV=/dev/vdb' \
+                'export TEST_DIR=/mnt/test' \
+                'export SCRATCH_DEV=/dev/vdc' \
+                'export SCRATCH_MNT=/mnt/scratch' \
+                'export FSTYP=f2fs' \
+                'export MKFS_OPTIONS=""' \
+                'export MOUNT_OPTIONS=""' > /etc/xfstests.config
+              cd /var/lib/xfstests || RC=$?
+              if [ "$RC" -eq 0 ]; then
+                HOST_OPTIONS=/etc/xfstests.config ./check -g f2fs/quick || RC=$?
               fi
               ;;
             torture)
@@ -397,11 +422,22 @@ jobs:
           test -x rootfs/bin/sh
           head -n 1 rootfs/init-stress.sh | grep -q '^#!/bin/sh$'
 
-          sudo mke2fs -t ext4 -d rootfs -m 0 rootfs.img 512M
+          ROOTFS_SIZE=512M
+          F2FS_SIZE=512M
+          if [ "${{ matrix.suite }}" = "xfstests" ]; then
+            ROOTFS_SIZE=2G
+            F2FS_SIZE=6G
+          fi
+          sudo mke2fs -t ext4 -d rootfs -m 0 rootfs.img "$ROOTFS_SIZE"
           sudo chown "$(id -u):$(id -g)" rootfs.img
-          truncate -s 512M f2fs.img
+          truncate -s "$F2FS_SIZE" f2fs.img
           mkfs.f2fs -f f2fs.img
-          ls -lh rootfs.img f2fs.img
+          if [ "${{ matrix.suite }}" = "xfstests" ]; then
+            truncate -s 6G f2fs-scratch.img
+            ls -lh rootfs.img f2fs.img f2fs-scratch.img
+          else
+            ls -lh rootfs.img f2fs.img
+          fi
 
       - name: Boot QEMU and run ${{ matrix.suite }} stress test
         id: qemu
@@ -411,6 +447,15 @@ jobs:
           QEMU_TIMEOUT="60m"
           if [ "${{ matrix.suite }}" = "selftest" ]; then
             QEMU_TIMEOUT="120m"
+          elif [ "${{ matrix.suite }}" = "xfstests" ]; then
+            QEMU_TIMEOUT="90m"
+          fi
+          EXTRA_QEMU_ARGS=()
+          if [ "${{ matrix.suite }}" = "xfstests" ]; then
+            EXTRA_QEMU_ARGS+=(
+              -drive if=none,file=f2fs-scratch.img,format=raw,id=hd2
+              -device virtio-blk-device,drive=hd2
+            )
           fi
           set +e
           timeout -k 30s "$QEMU_TIMEOUT" qemu-system-aarch64 \
@@ -420,6 +465,7 @@ jobs:
             -device virtio-blk-device,drive=hd1 \
             -drive if=none,file=rootfs.img,format=raw,id=hd0 \
             -device virtio-blk-device,drive=hd0 \
+            "${EXTRA_QEMU_ARGS[@]}" \
             -append "earlycon=pl011,0x9000000 console=ttyAMA0 root=/dev/vda rw rootwait init=/init-stress.sh stress_suite=${{ matrix.suite }} panic=1" \
             2>&1 | tee "$LOG"
           QEMU_RC=$?
